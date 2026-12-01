@@ -265,6 +265,29 @@ class MainCommandCase(CommandFixtures):
         )
         self.assertNotIn("semantic.resolved", filtered.stdout)
 
+    def test_collapsed_default_item_with_supplied_dependency(self) -> None:
+        dependency = self.make_current(
+            self.temp / "collapsed-dependency",
+            {"dep.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  thing    provided\n```\n'},
+            modules=(),
+            name="dep",
+        )
+        self.make_current(
+            self.current,
+            {"mod/mod.h.md": "A collapsed [dep.thing], explicit [dep.default.thing], and missing [dep.missing].\n"},
+            dependencies=("pkg:quoll/example.com/dep@v0.1.0",),
+        )
+        result = self.run_command(
+            "check_package.py", self.current, "--dependency", dependency
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, result.stdout.count("semantic.resolved"), result.stdout)
+        self.assertIn("semantic.resolved dep.missing", result.stdout)
+        self.assertNotIn("semantic.resolved dep.thing", result.stdout)
+        self.assertNotIn("semantic.resolved dep.default.thing", result.stdout)
+        self.assertIn("errors: 1; reviews: 0", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_malformed_package_is_a_finding_not_a_traceback(self) -> None:
         self.make_current(self.current)
         self.write(self.current, "package.quoll.toml", "id = [\n")
