@@ -1,0 +1,4 @@
+id = "pkg:quoll/rete-labs.ru/quoll/profile_base"
+edition = "0.7.0"
+description = "The minimum representation-neutral contracts for native profiles."
+dependencies = []

@@ -1,8 +1,8 @@
-"""Check the view blocks of a package's files.
+"""Check the view blocks of a 0.7.0 package's files.
 
 Usage: python3 -I check_blocks.py <package dir>
 A line holding only an opener opens a group: `ensures:`, `requires:` or `open:`, or,
-in a body, `impl [interface]:`. Opener lines stack at one indentation, at most one
+in a body or public header, `impl [interface]:`. Opener lines stack at one indentation, at most one
 `impl` line and one other, the `impl` line first. Items are the least indented
 lines outside a group and the lines one step more indented inside one, a group
 ending at the first line indented as its openers are; every item's
@@ -16,11 +16,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from quollcheck import _view_blocks  # noqa: E402
+from quollcheck import _view_blocks, require_current_package_edition  # noqa: E402
 
 DIRECTIONS = {"ensures:", "requires:", "open:"}
 IMPL = re.compile(r"^impl \[[^\]]+\]:$")
-root = Path(sys.argv[1])
+root = Path()
 bad = 0
 
 
@@ -45,8 +45,11 @@ def check_block(path, heading, block):
                 run = []
             run.append(text)
             kinds = ["impl" if IMPL.match(t) else "direction" for t in run]
-            if kinds[-1] == "impl" and not path.name.endswith(".body.md"):
-                report(path, n, "an impl line outside a body")
+            if kinds[-1] == "impl" and not (
+                path.name.endswith(".body.md")
+                or (path.name.endswith(".h.md") and not path.name.endswith(".private.h.md"))
+            ):
+                report(path, n, "an impl line outside a body or public header")
             if kinds.count("impl") > 1 or kinds.count("direction") > 1:
                 report(path, n, "two openers of one kind over a group")
             if kinds[-1] == "impl" and "direction" in kinds[:-1]:
@@ -74,10 +77,30 @@ def check_block(path, heading, block):
                 report(path, n, "an opener left at the start of a statement")
 
 
-for path in sorted(root.rglob("*.md")):
-    lines = path.read_text(encoding="utf-8").split("\n")
-    for heading, start, end in _view_blocks(lines):
-        block = [(index + 1, lines[index]) for index in range(start, end)]
-        if block:
-            check_block(path, heading, block)
-print("problems:", bad)
+def main(arguments):
+    global root, bad
+    if len(arguments) != 1:
+        print("usage: check_blocks.py <package dir>", file=sys.stderr)
+        return 2
+    root = Path(arguments[0])
+    if not root.is_dir():
+        print(f"check_blocks.py: not a directory: {root}", file=sys.stderr)
+        return 2
+    try:
+        require_current_package_edition(root)
+    except ValueError as error:
+        print(f"check_blocks.py: {error}", file=sys.stderr)
+        return 2
+    bad = 0
+    for path in sorted(root.rglob("*.md")):
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for heading, start, end in _view_blocks(lines):
+            block = [(index + 1, lines[index]) for index in range(start, end)]
+            if block:
+                check_block(path, heading, block)
+    print("problems:", bad)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

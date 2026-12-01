@@ -1,4 +1,4 @@
-"""Structured and semantic checks for current Quoll 0.6.0 packages.
+"""Structured and semantic checks for current Quoll 0.7.0 packages.
 
 Baselines are same-edition trees used only for diff and decision-lifetime checks.
 """
@@ -12,21 +12,22 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tomllib
 from typing import Iterable, Iterator
 
 
-CURRENT_EDITION = "0.6.0"
+CURRENT_EDITION = "0.7.0"
 LANGUAGE_PACKAGE_ID = "pkg:quoll/rete-labs.ru/quoll/language"
 EDITION_FINDING_RULES = {"manifest.edition", "workspace.edition"}
 EDITION_PRELUDE = {
-    "workspace": "model.graph.workspace",
-    "package": "model.graph.package",
-    "module": "model.kernel.module",
-    "interface": "model.kernel.interface",
-    "item": "model.kernel.item",
-    "decision": "model.kernel.decision",
-    "uses": "model.kernel.uses",
+    "workspace": "semantics.graph.workspace",
+    "package": "semantics.graph.package",
+    "module": "semantics.design.module",
+    "interface": "semantics.design.interface",
+    "item": "semantics.design.item",
+    "decision": "semantics.decisions.decision",
+    "uses": "semantics.design.uses",
 }
 
 
@@ -127,6 +128,7 @@ class Module:
     path: str
     name: str
     files: list[SourceFile] = field(default_factory=list)
+    package_id: str = ""
 
     def _first(self, *kinds: str) -> SourceFile | None:
         return next((source for source in self.files if source.kind in kinds), None)
@@ -194,6 +196,14 @@ class Selector:
         return self.raw
 
 
+@dataclass(frozen=True)
+class ProviderOperation:
+    """One caller-supplied contract reference or actual artifact capability use."""
+
+    interface: str
+    capability: str
+
+
 @dataclass
 class Package:
     root: Path
@@ -209,6 +219,8 @@ class Package:
     lock: dict | None = None
     workspace_members: list[Package] = field(default_factory=list, repr=False)
     related_decisions: list[tuple[Module, SourceFile]] = field(default_factory=list, repr=False)
+    provider_operations: list[ProviderOperation] = field(default_factory=list)
+    provider_selections: dict[str, str] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     _parse_findings: list[Finding] = field(default_factory=list, repr=False)
 
@@ -392,6 +404,20 @@ def _read_toml(package: Package, filename: str) -> dict | None:
     return None
 
 
+def require_current_package_edition(root: str | os.PathLike[str]) -> None:
+    """Fail closed unless a directory declares a readable current package edition."""
+
+    path = Path(root) / "package.quoll.toml"
+    try:
+        with path.open("rb") as stream:
+            manifest = tomllib.load(stream)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"{path}: a readable package manifest declaring edition {CURRENT_EDITION} is required: {error}") from error
+    edition = manifest.get("edition")
+    if edition != CURRENT_EDITION:
+        raise ValueError(f"{path}: unsupported edition {edition!r}; only {CURRENT_EDITION} is supported")
+
+
 def _classify_file(path: str) -> str | None:
     name = path.rsplit("/", 1)[-1]
     top = "/" not in path
@@ -548,7 +574,9 @@ def _validate_front(package: Package, source: SourceFile) -> None:
     if source.kind == "body":
         allowed.add("implements")
     elif source.kind in {"header", "private header"}:
-        allowed.update({"includes", "exposes", "module lead"})
+        allowed.update({"includes", "exposes", "module lead", "kind", "implementation"})
+        if source.kind == "header":
+            allowed.add("implements")
     for key, value in source.front.items():
         if key not in allowed:
             package._parse_findings.append(
@@ -559,6 +587,14 @@ def _validate_front(package: Package, source: SourceFile) -> None:
         ):
             package._parse_findings.append(
                 Finding("front.type", "error", source.path, key, "value must be a list of names")
+            )
+        elif key == "kind" and value not in {"consumer", "provider"}:
+            package._parse_findings.append(
+                Finding("front.type", "error", source.path, key, "value must be consumer or provider")
+            )
+        elif key == "implementation" and value != "self":
+            package._parse_findings.append(
+                Finding("front.type", "error", source.path, key, "value must be self")
             )
         elif key == "prelude":
             if not isinstance(value, list) or any(not isinstance(name, str) for name in value):
@@ -916,7 +952,7 @@ def _parse_source(package: Package, source: SourceFile) -> None:
 
 
 def _add_module(package: Package, path: str, name: str) -> Module:
-    module = Module(path=path, name=name)
+    module = Module(path=path, name=name, package_id=package.id)
     directory = package.root / path if path else package.root
     try:
         entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
@@ -997,7 +1033,7 @@ def _discover_modules(package: Package, member_paths: list[str], baseline: bool 
                 continue
             unlisted.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", []).append(path)
     for module_path, paths in sorted(unlisted.items()):
-        module = Module(path=module_path, name=module_path.rsplit("/", 1)[-1])
+        module = Module(path=module_path, name=module_path.rsplit("/", 1)[-1], package_id=package.id)
         for path in paths:
             package._parse_findings.append(
                 Finding(
@@ -1220,7 +1256,7 @@ def _validate_workspace(package: Package, findings: list[Finding]) -> None:
     if "edition" in data and not isinstance(edition, str):
         _error(findings, "workspace.type", path, "edition", "value must be a string")
     if edition != CURRENT_EDITION:
-        _error(findings, "workspace.edition", path, "edition", "every current and baseline workspace requires exactly 0.6.0")
+        _error(findings, "workspace.edition", path, "edition", "every current and baseline workspace requires exactly 0.7.0")
     packages = data.get("packages")
     if not _string_list(packages):
         _error(findings, "workspace.type", path, "packages", "value must be a list of workspace-relative paths")
@@ -1287,7 +1323,7 @@ def _load_related_decisions(package: Package) -> None:
                     "error",
                     str(manifest_path),
                     "edition",
-                    "related workspace decisions require workspace edition 0.6.0 before front parsing",
+                    "related workspace decisions require workspace edition 0.7.0 before front parsing",
                 )
             )
             return
@@ -1323,11 +1359,11 @@ def _edition_role_valid(package: Package, baseline: bool, workspace_only: bool) 
     rule = "workspace.edition" if workspace_only else "manifest.edition"
     role = "baseline" if baseline else "current"
     if not isinstance(edition, str):
-        detail = f"a quoted edition 0.6.0 is required for every {role} package or workspace"
+        detail = f"a quoted edition 0.7.0 is required for every {role} package or workspace"
     elif not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", edition):
-        detail = f"edition is malformed; every {role} package or workspace requires exactly 0.6.0"
+        detail = f"edition is malformed; every {role} package or workspace requires exactly 0.7.0"
     else:
-        detail = f"unsupported {role} edition {edition}; only 0.6.0 is supported"
+        detail = f"unsupported {role} edition {edition}; only 0.7.0 is supported"
     package._parse_findings.append(
         Finding(rule, "error", path, "edition", detail)
     )
@@ -1335,7 +1371,7 @@ def _edition_role_valid(package: Package, baseline: bool, workspace_only: bool) 
 
 
 def load_package(root: str | os.PathLike[str], baseline: bool = False) -> Package:
-    """Discover a current 0.6.0 package or an explicit verification baseline."""
+    """Discover a current 0.7.0 package or an explicit verification baseline."""
 
     root_path = Path(root)
     package = Package(root=root_path, name=root_path.name)
@@ -1480,6 +1516,12 @@ class _SemanticInterface:
     name: str
     default: bool
     includes: list["_SemanticInterface"] = field(default_factory=list)
+    implements: list["_SemanticInterface"] = field(default_factory=list)
+
+    @property
+    def kind(self) -> str | None:
+        value = self.source.front.get("kind")
+        return value if isinstance(value, str) else None
 
     @property
     def public(self) -> bool:
@@ -1502,6 +1544,7 @@ class _SemanticTarget:
     source: SourceFile | None = None
     dependency: Selector | None = None
     external: bool = False
+    paired_half: bool = False
     exposure: _SemanticExposure | None = None
     exposure_chain: tuple[_SemanticExposure, ...] = ()
 
@@ -1620,9 +1663,59 @@ def _semantic_unique(targets: Iterable[_SemanticTarget]) -> list[_SemanticTarget
     return result
 
 
+def _graph_cycle_nodes(graph: dict, *, include_self: bool) -> set:
+    """Return cyclic SCC members with an explicit, host-stack-independent DFS."""
+
+    index = 0
+    indices: dict[object, int] = {}
+    low: dict[object, int] = {}
+    stack: list[object] = []
+    on_stack: set[object] = set()
+    result: set[object] = set()
+    for root in graph:
+        if root in indices:
+            continue
+        indices[root] = low[root] = index
+        index += 1
+        stack.append(root)
+        on_stack.add(root)
+        frames: list[tuple[object, Iterator[object]]] = [(root, iter(graph.get(root, set())))]
+        while frames:
+            node, neighbors = frames[-1]
+            other = next(neighbors, None)
+            if other is not None:
+                if other not in indices:
+                    indices[other] = low[other] = index
+                    index += 1
+                    stack.append(other)
+                    on_stack.add(other)
+                    frames.append((other, iter(graph.get(other, set()))))
+                elif other in on_stack:
+                    low[node] = min(low[node], indices[other])
+                continue
+            frames.pop()
+            if low[node] == indices[node]:
+                component: list[object] = []
+                while True:
+                    member = stack.pop()
+                    on_stack.remove(member)
+                    component.append(member)
+                    if member is node:
+                        break
+                if len(component) > 1:
+                    result.update(component)
+                elif include_self and node in graph.get(node, set()):
+                    result.add(node)
+            if frames:
+                parent = frames[-1][0]
+                low[parent] = min(low[parent], low[node])
+    return result
+
+
 class _SemanticModel:
     def __init__(self, package: Package) -> None:
         self.package = package
+        self.relations_ready = False
         self.interfaces: list[_SemanticInterface] = []
         self.by_source: dict[str, _SemanticInterface] = {}
         self.by_module: dict[str, list[_SemanticInterface]] = {}
@@ -1631,6 +1724,8 @@ class _SemanticModel:
         self.decisions: dict[str, list[_SemanticTarget]] = {}
         self.item_targets: dict[tuple[int, int], _SemanticTarget] = {}
         self.implemented: dict[str, set[_SemanticInterface]] = {module.path: set() for module in package.modules}
+        self.body_implementations: dict[_SemanticInterface, list[tuple[Module, str]]] = {}
+        self.self_implemented: set[_SemanticInterface] = set()
         self.pair_targets: dict[tuple[str, int], list[_SemanticTarget]] = {}
         self.pair_interfaces: dict[tuple[str, int], _SemanticInterface] = {}
         self.dependency_targets: dict[int, _SemanticTarget] = {}
@@ -1674,10 +1769,6 @@ class _SemanticModel:
                         )
                         for decision in source.decisions
                     ]
-            body = module.body
-            default = self.default_interface(module)
-            if body is not None and default is not None:
-                self.implemented[module.path].add(default)
         for selector in package.dependencies:
             self.dependency_targets[id(selector)] = _SemanticTarget(
                 "dependency",
@@ -1724,18 +1815,21 @@ class _SemanticModel:
 
     def interface_items(self, interface: _SemanticInterface) -> list[_SemanticTarget]:
         result: list[_SemanticTarget] = []
+        pending = [interface]
         seen_interfaces: set[int] = set()
-
-        def visit(current: _SemanticInterface) -> None:
+        while pending:
+            current = pending.pop()
             if id(current) in seen_interfaces:
-                return
+                continue
             seen_interfaces.add(id(current))
             result.extend(self.item_target(current, item) for item in current.source.items)
-            for included in current.includes:
-                visit(included)
-
-        visit(interface)
+            pending.extend(reversed(current.includes))
         return result
+
+    def paired_targets(self, target: _SemanticTarget) -> list[_SemanticTarget]:
+        if target.kind not in {"item", "body-item"} or target.source is None or target.item is None:
+            return [target]
+        return [target, *self.pair_targets.get((target.source.path, id(target.item)), [])]
 
     def root_interfaces(self, package: Package | None = None) -> list[_SemanticInterface]:
         return [interface for interface in self.interfaces if interface.root_public]
@@ -1963,9 +2057,8 @@ class _SemanticResolver:
         if len(candidates) > 1:
             return _SemanticResolution(status="ambiguous", detail="name identifies multiple targets at one precedence")
         target = candidates[0]
-        if len(parts) == 1 and target.kind == "body-item" and target.source is not None and target.item is not None:
-            pair = self.model.pair_targets.get((target.source.path, id(target.item)), [])
-            return _SemanticResolution([target, *pair])
+        if len(parts) == 1 and target.kind in {"item", "body-item"}:
+            return _SemanticResolution(self.model.paired_targets(target))
         return self._continue(target, parts[1:])
 
     def _first_candidates(
@@ -2048,7 +2141,7 @@ class _SemanticResolver:
             return _SemanticResolution(successful)
         if len(successful) > 1:
             return _SemanticResolution(status="ambiguous", detail="name identifies multiple targets without precedence")
-        for status in ("ambiguous", "alias-cycle", "exposure-cycle", "sight", "wrong-dependency", "form", "unavailable"):
+        for status in ("ambiguous", "alias-cycle", "exposure-cycle", "deferred", "sight", "wrong-dependency", "form", "unavailable"):
             match = next((resolution for resolution in resolutions if resolution.status == status), None)
             if match is not None:
                 return match
@@ -2109,8 +2202,8 @@ class _SemanticResolver:
                         replace(
                             candidate,
                             external=candidate.external or external,
-                            exposure=provenance,
-                            exposure_chain=target.exposure_chain,
+                            exposure=candidate.exposure or (None if candidate.paired_half else provenance),
+                            exposure_chain=candidate.exposure_chain or (() if candidate.paired_half else target.exposure_chain),
                         )
                         for candidate in continued.targets
                     ]
@@ -2214,9 +2307,10 @@ class _SemanticResolver:
         if target.kind == "member":
             return self._module_continuation(target, rest, dependency=True)
         if target.kind == "interface" and target.interface is not None:
+            owner_model = self.checker.models.get(id(target.interface.package), self.model)
             matches = [
                 candidate
-                for candidate in self.model.interface_items(target.interface)
+                for candidate in owner_model.interface_items(target.interface)
                 if candidate.name == rest[0]
             ]
             matches = _semantic_unique(matches)
@@ -2226,7 +2320,7 @@ class _SemanticResolver:
                 return _SemanticResolution(status="form", detail="no segment may follow an item")
             if len(matches) > 1:
                 return _SemanticResolution(status="ambiguous", detail="included interfaces give this item more than one meaning")
-            return _SemanticResolution(matches)
+            return _SemanticResolution(owner_model.paired_targets(matches[0]))
         if target.kind in {"item", "body-item", "decision", "edition-item"}:
             return _SemanticResolution(status="form", detail="no segment may follow this target", edition=edition)
         return _SemanticResolution(status="unresolved", detail="target cannot be continued")
@@ -2276,7 +2370,7 @@ class _SemanticResolver:
                             detail="name is both an interface and a default item" if candidates else "default path names multiple included items",
                         )
                         return self._merge(structural, exposed)
-                    return self._merge(_SemanticResolution(items), exposed)
+                    return self._merge(_SemanticResolution(model.paired_targets(items[0])), exposed)
         targets = [self._interface_target_for(model, interface) for interface in candidates]
         visible = [candidate for candidate in targets if self._visible(candidate, True, False)]
         if targets and not visible:
@@ -2327,15 +2421,20 @@ class _SemanticResolver:
         return self._module_continuation(external, rest, dependency=True)
 
     def _resolve_prelude_alias(self, alias: _SemanticAlias) -> _SemanticResolution:
-        interface_name = "graph" if alias.name in {"workspace", "package"} else "kernel"
+        target_path = EDITION_PRELUDE[alias.name].split(".")
+        if len(target_path) == 3:
+            module_path, interface_name, item_name = target_path
+        else:
+            module_path, item_name = target_path
+            interface_name = module_path
 
         def canonical(model: _SemanticModel) -> list[_SemanticTarget]:
             return [
                 model.item_target(interface, item)
                 for interface in model.interfaces
-                if interface.module.path == "model" and interface.name == interface_name
+                if interface.module.path == module_path and interface.name == interface_name
                 for item in interface.source.items
-                if item.name == alias.name
+                if item.name == item_name
             ]
 
         local = (
@@ -2363,24 +2462,48 @@ class _SemanticResolver:
         )
 
     def _resolve_alias(self, name: str, stack: tuple[str, ...]) -> _SemanticResolution:
-        alias = self.aliases[name]
-        if name in stack:
-            return _SemanticResolution(status="alias-cycle", detail=" -> ".join((*stack, name)))
-        if alias.prelude:
-            return self._resolve_prelude_alias(alias)
-        if alias.purl:
-            selectors = self.checker.alias_selectors(alias)
-            alias.selectors = selectors
-            if not selectors:
-                return _SemanticResolution(status="unresolved", detail="alias Package URL matches no manifest dependency")
-            if len(selectors) > 1:
-                return _SemanticResolution(status="ambiguous", detail="unqualified alias selects several manifest dependencies")
-            return _SemanticResolution([self.model.dependency_targets[id(selectors[0])]])
-        base = self.resolve(alias.value, alias_stack=(*stack, name))
+        path = list(stack)
+        continuations: list[str] = []
+        current_name = name
+        while True:
+            if current_name in path:
+                return _SemanticResolution(
+                    status="alias-cycle",
+                    detail=" -> ".join((*path, current_name)),
+                )
+            path.append(current_name)
+            alias = self.aliases[current_name]
+            if alias.prelude:
+                base = self._resolve_prelude_alias(alias)
+            elif alias.purl:
+                selectors = self.checker.alias_selectors(alias)
+                alias.selectors = selectors
+                if not selectors:
+                    base = _SemanticResolution(status="unresolved", detail="alias Package URL matches no manifest dependency")
+                elif len(selectors) > 1:
+                    base = _SemanticResolution(status="ambiguous", detail="unqualified alias selects several manifest dependencies")
+                else:
+                    base = _SemanticResolution([self.model.dependency_targets[id(selectors[0])]])
+            else:
+                parts = [part.strip() for part in self._reference_parts(alias.value)]
+                if parts and parts[0] in self.aliases:
+                    continuations = [*parts[1:], *continuations]
+                    current_name = parts[0]
+                    continue
+                base = self.resolve(alias.value, alias_stack=tuple(path))
+            break
+        if current_name == name and (alias.prelude or alias.purl):
+            return base
         if base.status in {"unavailable", "alias-cycle"}:
             return base
         if base.status != "ok":
             return base
+        if continuations:
+            if len(base.targets) != 1:
+                return _SemanticResolution(status="ambiguous", detail="alias does not identify one target")
+            base = self._continue(base.targets[0], continuations, edition=base.edition)
+            if base.status != "ok":
+                return base
         if self.context == "workspace decision":
             allowed = {"member", "module", "interface", "item", "edition-item"}
         elif self.context == "interface":
@@ -2399,6 +2522,7 @@ class _SemanticChecker:
         dependency_packages: Iterable[Package],
         _prepared: dict[int, "_SemanticChecker"] | None = None,
         _preparing: set[int] | None = None,
+        _prepare_dependencies: bool = True,
     ) -> None:
         self.package = package
         self.dependencies = list(dependency_packages)
@@ -2411,29 +2535,92 @@ class _SemanticChecker:
         self._preparing = preparing
         prepared[id(package)] = self
         preparing.add(id(package))
-        for dependency in self.dependencies:
-            if id(dependency) in prepared:
-                self.models[id(dependency)] = prepared[id(dependency)].model
-                continue
-            supplied = [
-                candidate
-                for candidate in self.dependencies
-                if candidate is not dependency
+        if _prepare_dependencies:
+            pending: list[tuple[_SemanticChecker, Package, tuple[Package, ...]]] = []
+            declared = {selector.id for selector in package.dependencies}
+            for dependency in reversed(self.dependencies):
+                if dependency.id not in declared:
+                    continue
+                supplied = tuple(candidate for candidate in self.dependencies if candidate is not dependency)
+                pending.append((self, dependency, supplied))
+            preparation_order: list[_SemanticChecker] = []
+            preparation_edges: dict[int, list[int]] = {}
+            while pending:
+                owner, dependency, supplied = pending.pop()
+                preparation_edges.setdefault(id(owner.package), []).append(id(dependency))
+                if id(dependency) in prepared:
+                    owner.models[id(dependency)] = prepared[id(dependency)].model
+                    continue
+                prepared_dependency = _SemanticChecker(
+                    dependency,
+                    supplied,
+                    prepared,
+                    preparing,
+                    _prepare_dependencies=False,
+                )
+                owner.models[id(dependency)] = prepared_dependency.model
+                preparation_order.append(prepared_dependency)
+                declared = {selector.id for selector in prepared_dependency.package.dependencies}
+                for candidate in reversed(prepared_dependency.dependencies):
+                    if candidate.id not in declared:
+                        continue
+                    candidate_supplied = tuple(
+                        other
+                        for other in prepared_dependency.dependencies
+                        if other is not candidate
+                    )
+                    pending.append((prepared_dependency, candidate, candidate_supplied))
+            order_ids = {id(prepared_dependency.package) for prepared_dependency in preparation_order}
+            remaining = {
+                id(prepared_dependency.package): {
+                    dependency
+                    for dependency in preparation_edges.get(id(prepared_dependency.package), [])
+                    if dependency in order_ids
+                }
+                for prepared_dependency in preparation_order
+            }
+            dependents: dict[int, list[int]] = {identifier: [] for identifier in order_ids}
+            for dependent, dependencies in remaining.items():
+                for dependency in dependencies:
+                    dependents[dependency].append(dependent)
+            ready = [
+                identifier
+                for identifier in order_ids
+                if not remaining[identifier]
             ]
-            prepared_dependency = _SemanticChecker(
-                dependency, supplied, prepared, preparing
-            )
-            self.models[id(dependency)] = prepared_dependency.model
-            prepared_dependency._resolve_implements()
-            prepared_dependency._resolve_includes()
-            prepared_dependency._resolve_exposures()
-        preparing.discard(id(package))
+            completed: set[int] = set()
+            by_id = {id(prepared_dependency.package): prepared_dependency for prepared_dependency in preparation_order}
+            while len(completed) < len(preparation_order):
+                if not ready:
+                    ready.append(next(identifier for identifier in order_ids if identifier not in completed))
+                identifier = ready.pop()
+                if identifier in completed:
+                    continue
+                prepared_dependency = by_id[identifier]
+                prepared_dependency._resolve_implements()
+                prepared_dependency._resolve_includes()
+                prepared_dependency._check_implementations()
+                prepared_dependency._resolve_exposures()
+                prepared_dependency._resolve_impl_items()
+                prepared_dependency.model.relations_ready = True
+                preparing.discard(identifier)
+                completed.add(identifier)
+                for dependent in dependents[identifier]:
+                    remaining[dependent].discard(identifier)
+                    if not remaining[dependent]:
+                        ready.append(dependent)
+            preparing.discard(id(package))
+            for identifier, prepared_checker in prepared.items():
+                self.models[identifier] = prepared_checker.model
         self.workspace_members = package.workspace_members
         for member in self.workspace_members:
             prepared = _SemanticChecker(member, ())
             prepared._resolve_implements()
             prepared._resolve_includes()
+            prepared._check_implementations()
             prepared._resolve_exposures()
+            prepared._resolve_impl_items()
+            prepared.model.relations_ready = True
             self.models[id(member)] = prepared.model
         self.findings: list[Finding] = []
         self.resolved_sites: list[tuple[_SemanticSite, _SemanticResolution]] = []
@@ -2444,6 +2631,7 @@ class _SemanticChecker:
         self.used_modules: dict[str, set[str]] = {module.path: set() for module in package.modules}
         self.used_interfaces: dict[str, set[_SemanticInterface]] = {module.path: set() for module in package.modules}
         self.declared_uses: dict[str, set[str]] = {}
+        self.provider_backing: dict[ProviderOperation, _SemanticTarget] = {}
         self.resolvers: dict[str, _SemanticResolver] = {}
 
     def error(self, rule: str, source: SourceFile | str, subject: str, detail: str, line: int = 0) -> None:
@@ -2496,12 +2684,18 @@ class _SemanticChecker:
 
     def run(self, *, check_public_closure: bool = True) -> list[Finding]:
         self._check_names_and_leads()
-        self._resolve_implements()
-        self._resolve_includes()
+        if not self.model.relations_ready:
+            self._resolve_implements()
+            self._resolve_includes()
+            self._check_implementations()
+        self._check_provider_backing()
         self._check_exposure_names()
-        self._resolve_exposures()
-        self._resolve_impl_items()
+        if not self.model.relations_ready:
+            self._resolve_exposures()
+            self._resolve_impl_items()
+            self.model.relations_ready = True
         self._check_body_unique_names()
+        self._check_public_pair_unique_names()
         self._check_aliases()
         self._resolve_sites()
         self._check_decision_statements()
@@ -2538,13 +2732,21 @@ class _SemanticChecker:
             seen_interfaces: dict[str, list[_SemanticInterface]] = {}
             for interface in self.model.by_module.get(module.path, []):
                 seen_interfaces.setdefault(interface.name, []).append(interface)
+                if "kind" not in interface.source.front:
+                    self.error(
+                        "semantic.interface-kind",
+                        interface.source,
+                        interface.name,
+                        "interface must declare kind = \"consumer\" or \"provider\"",
+                    )
                 if not _SEMANTIC_IDENTIFIER.fullmatch(interface.name) or interface.name == "default":
                     self.error("semantic.identifiers" if interface.name != "default" else "semantic.defaults", interface.source, interface.name, "interface name is reserved or is not a lowercase ASCII identifier")
                 item_names: dict[str, list[Item]] = {}
                 for item in interface.source.items:
-                    item_names.setdefault(item.name, []).append(item)
                     if "." in item.name or item.name == "default":
                         self.error("semantic.defaults" if item.name == "default" else "semantic.identifiers", interface.source, item.name, "item name contains a dot or is reserved", item.line)
+                    if item.impl is None:
+                        item_names.setdefault(item.name, []).append(item)
                 for name, items in item_names.items():
                     if len(items) > 1:
                         self.error("semantic.unique-names", interface.source, name, "interface declares an item name more than once", items[1].line)
@@ -2571,18 +2773,178 @@ class _SemanticChecker:
     def _resolve_implements(self) -> None:
         for module in self.package.modules:
             body = module.body
-            if body is None:
-                continue
-            resolver = self.resolver_for(body, module)
-            for reference in body.front.get("implements", []):
+            if body is not None:
+                resolver = self.resolver_for(body, module)
+                for reference in body.front.get("implements", []):
+                    if not isinstance(reference, str):
+                        continue
+                    resolution = resolver.resolve(reference, include_implemented=False, allow_parent=True, relation=True)
+                    interface = self._one_interface(resolution)
+                    if interface is None:
+                        self.error("semantic.implementable", body, reference, resolution.detail or "implements relation does not name one visible interface")
+                        continue
+                    if interface.kind == "consumer" and interface.module is not module:
+                        self.error("semantic.implementable", body, reference, "an external module cannot implement a consumer interface")
+                        continue
+                    self.model.implemented[module.path].add(interface)
+                    if interface.kind == "consumer":
+                        self.model.body_implementations.setdefault(interface, []).append((module, reference))
+        for interface in self.model.interfaces:
+            source = interface.source
+            resolver = self.resolver_for(source, interface.module)
+            for reference in source.front.get("implements", []):
                 if not isinstance(reference, str):
                     continue
                 resolution = resolver.resolve(reference, include_implemented=False, allow_parent=True, relation=True)
-                interface = self._one_interface(resolution)
-                if interface is None:
-                    self.error("semantic.implementable", body, reference, resolution.detail or "implements relation does not name one visible interface")
+                implemented = self._one_interface(resolution)
+                if interface.kind == "provider":
+                    self.error("semantic.provider-purity", source, reference, "a provider interface implements nothing")
+                    continue
+                if implemented is None:
+                    self.error("semantic.implementable", source, reference, resolution.detail or "implements relation does not name one visible interface")
+                    continue
+                if implemented.kind != "provider":
+                    self.error("semantic.implementable", source, reference, "a consumer interface implements only a declared provider interface")
+                    continue
+                interface.implements.append(implemented)
+            if interface.kind == "provider":
+                for item in source.items:
+                    if item.impl is not None:
+                        self.error("semantic.provider-purity", source, item.impl, "a provider interface cannot contain implementation pairs", item.line)
+
+    def _check_implementations(self) -> None:
+        for interface in self.model.interfaces:
+            declared = interface.source.front.get("implementation")
+            self_implemented = declared == "self"
+            if interface.kind == "provider":
+                if self_implemented:
+                    self.error(
+                        "semantic.implemented",
+                        interface.source,
+                        interface.name,
+                        "a provider interface cannot declare self implementation",
+                    )
+                continue
+            if interface.kind != "consumer":
+                continue
+            body_implementations = self.model.body_implementations.get(interface, [])
+            if self_implemented:
+                self.model.self_implemented.add(interface)
+            if self_implemented and any(
+                target.item is not None and target.item.view == "Flow"
+                for target in self.model.interface_items(interface)
+            ):
+                self.error(
+                    "semantic.implemented",
+                    interface.source,
+                    interface.name,
+                    "a self-implementing consumer interface cannot promise Flow actions",
+                )
+            if not self_implemented and not body_implementations:
+                self.error(
+                    "semantic.implemented",
+                    interface.source,
+                    interface.name,
+                    "consumer interface has no explicit self or owning-body implementation",
+                )
+            elif self_implemented and body_implementations:
+                self.error(
+                    "semantic.implemented",
+                    interface.source,
+                    interface.name,
+                    "self-implementing consumer interface also has an owning-body implementation",
+                )
+            elif len(body_implementations) > 1:
+                self.error(
+                    "semantic.implemented",
+                    interface.source,
+                    interface.name,
+                    "consumer interface has duplicate owning-body implementations",
+                )
+
+    def _check_provider_backing(self) -> None:
+        operations = getattr(self.package, "provider_operations", ())
+        if not operations:
+            return
+        root = next((module for module in self.package.modules if module.path == ""), None)
+        default = self.model.default_interface(root) if root is not None else None
+        source = default.source if default is not None else root.header if root is not None else None
+        if root is None or source is None:
+            for operation in operations:
+                if operation.capability == "reference":
+                    self.error(
+                        "semantic.provider-reference",
+                        operation.interface,
+                        operation.interface,
+                        "provider contract reference has no root resolution context",
+                    )
                 else:
-                    self.model.implemented[module.path].add(interface)
+                    self.error(
+                        "semantic.provider-backed",
+                        operation.interface,
+                        operation.capability,
+                        "operational use has no root context for selecting a provider implementation",
+                    )
+            return
+        resolver = self.resolver_for(source, root)
+        selections = getattr(self.package, "provider_selections", {})
+        for operation in operations:
+            contract = resolver.resolve(operation.interface, relation=True)
+            provider = (
+                contract.targets[0].interface
+                if contract.status == "ok"
+                and len(contract.targets) == 1
+                and contract.targets[0].kind == "interface"
+                else None
+            )
+            if provider is None or provider.kind != "provider":
+                detail = "provider contract reference must resolve to exactly one provider interface"
+                if contract.detail:
+                    detail += f"; {contract.detail}"
+                self.error(
+                    "semantic.provider-reference",
+                    operation.interface,
+                    operation.interface,
+                    detail,
+                )
+                continue
+            if operation.capability == "reference":
+                continue
+            selected = selections.get(operation.interface)
+            if selected is None:
+                self.error(
+                    "semantic.provider-backed",
+                    operation.interface,
+                    operation.capability,
+                    "operational use requires a selected implementation supplying this provider capability",
+                )
+                continue
+            realization = resolver.resolve(selected, allow_parent=True, relation=True)
+            backed = False
+            if (
+                contract.status == "ok"
+                and len(contract.targets) == 1
+                and realization.status == "ok"
+                and len(realization.targets) == 1
+            ):
+                contract_target = contract.targets[0]
+                provider = contract_target.interface
+                selected_target = realization.targets[0]
+                if provider is not None and provider.kind == "provider":
+                    if selected_target.kind == "interface" and selected_target.interface is not None:
+                        backed = provider in selected_target.interface.implements
+                    elif selected_target.kind == "module" and selected_target.module is not None:
+                        model = self.models.get(id(selected_target.package), self.model)
+                        backed = provider in model.implemented.get(selected_target.module.path, set())
+            if not backed:
+                self.error(
+                    "semantic.provider-backed",
+                    operation.interface,
+                    operation.capability,
+                    "selected implementation does not supply the operation's provider capability",
+                )
+                continue
+            self.provider_backing[operation] = realization.targets[0]
 
     def _resolve_includes(self) -> None:
         for interface in self.model.interfaces:
@@ -2594,6 +2956,8 @@ class _SemanticChecker:
                 included = self._one_interface(resolution)
                 if included is None:
                     self.error("semantic.includable", interface.source, reference, resolution.detail or "includes relation does not name one visible interface")
+                elif interface.kind is not None and included.kind is not None and interface.kind != included.kind:
+                    self.error("semantic.includable", interface.source, reference, "includes requires interfaces of the same consumer or provider kind")
                 else:
                     interface.includes.append(included)
                     if len(resolution.targets) == 1:
@@ -2622,6 +2986,8 @@ class _SemanticChecker:
             start = self._exposure_resolving.index(exposure)
             self._exposure_cycles.update(self._exposure_resolving[start:])
             return _SemanticResolution(status="exposure-cycle", detail="exposure declarations form a cycle")
+        if self._exposure_resolving:
+            return _SemanticResolution(status="deferred", detail="exposure dependency is not resolved yet")
         self._exposure_resolving.append(exposure)
         try:
             resolver = self.resolver_for(exposure.source, exposure.module)
@@ -2642,6 +3008,44 @@ class _SemanticChecker:
     def _resolve_exposures(self) -> None:
         for exposure in self.model.exposures:
             self._resolve_exposure(exposure)
+        while True:
+            deferred = [
+                exposure
+                for exposure in self.model.exposures
+                if exposure.resolution is not None and exposure.resolution.status == "deferred"
+            ]
+            if not deferred:
+                break
+            progressed = False
+            for exposure in deferred:
+                dependencies = exposure.dependencies
+                if any(
+                    dependency.resolution is None or dependency.resolution.status == "deferred"
+                    for dependency in dependencies
+                ):
+                    continue
+                exposure.resolution = None
+                resolution = self._resolve_exposure(exposure)
+                progressed = progressed or resolution.status != "deferred"
+            if progressed:
+                continue
+            graph = {
+                exposure: {
+                    dependency
+                    for dependency in exposure.dependencies
+                    if dependency.resolution is not None and dependency.resolution.status == "deferred"
+                }
+                for exposure in deferred
+            }
+            cycles = self._cycle_nodes(graph, include_self=True)
+            if not cycles:
+                raise ValueError("deferred exposure resolution has no progress or cycle")
+            for exposure in cycles:
+                exposure.resolution = _SemanticResolution(
+                    status="exposure-cycle",
+                    detail="exposure declarations form a cycle",
+                )
+            self._exposure_cycles.update(cycles)
         for exposure in self.model.exposures:
             resolution = exposure.resolution
             if resolution is None:
@@ -2669,17 +3073,17 @@ class _SemanticChecker:
     def _check_composed_exposure_paths(self) -> None:
         paths: dict[tuple[int, str, str], list[tuple[_SemanticExposure, _SemanticTarget, Package]]] = {}
 
-        def visit(
-            model: _SemanticModel,
-            module: Module,
-            prefix: str,
-            stack: frozenset[tuple[int, str]],
-            namespace: Package,
-            namespace_root: str,
-        ) -> None:
+        pending: list[
+            tuple[_SemanticModel, Module, str, frozenset[tuple[int, str]], Package, str]
+        ] = []
+        for model in self.models.values():
+            for module in model.package.modules:
+                pending.append((model, module, "", frozenset(), model.package, module.path))
+        while pending:
+            model, module, prefix, stack, namespace, namespace_root = pending.pop()
             marker = (id(model.package), module.path)
             if marker in stack:
-                return
+                continue
             next_stack = stack | {marker}
             for exposure in model.exposures_by_module.get(module.path, []):
                 target = exposure.target
@@ -2691,24 +3095,20 @@ class _SemanticChecker:
                 )
                 if target.kind == "module" and target.module is not None:
                     target_model = self.models.get(id(target.package), model)
-                    visit(
+                    pending.append((
                         target_model,
                         target.module,
                         path,
                         next_stack,
                         namespace,
                         namespace_root,
-                    )
+                    ))
                 elif target.kind == "interface" and target.interface is not None:
                     for item in model.interface_items(target.interface):
                         item_path = f"{path}.{item.name}"
                         paths.setdefault((id(namespace), namespace_root, item_path), []).append(
                             (exposure, item, model.package)
                         )
-
-        for model in self.models.values():
-            for module in model.package.modules:
-                visit(model, module, "", frozenset(), model.package, module.path)
         for (_package_id, _namespace_root, path), declarations in paths.items():
             distinct = {self._target_key(target) for _, target, _ in declarations}
             if len(distinct) < 2:
@@ -2747,30 +3147,49 @@ class _SemanticChecker:
     def _resolve_impl_items(self) -> None:
         for module in self.package.modules:
             body = module.body
-            if body is None:
+            if body is not None:
+                resolver = self.resolver_for(body, module)
+                implemented = self.model.implemented[module.path]
+                implemented_items: dict[str, list[_SemanticTarget]] = {}
+                for interface in implemented:
+                    for target in self.model.interface_items(interface):
+                        implemented_items.setdefault(target.name, []).append(target)
+                for item in body.items:
+                    if item.impl is None:
+                        if item.name in implemented_items:
+                            self.error("semantic.paired", body, item.name, "unpaired body item bears an implemented interface item's name", item.line)
+                        continue
+                    resolution = resolver.resolve(item.impl, relation=True)
+                    interface = self._one_interface(resolution)
+                    if interface is None or interface not in implemented:
+                        self.error("semantic.relations", body, item.impl, "impl relation does not name an interface this module implements", item.line)
+                        continue
+                    self.model.pair_interfaces[(body.path, id(item))] = interface
+                    matches = [target for target in self.model.interface_items(interface) if target.name == item.name]
+                    if len(matches) != 1:
+                        self.error("semantic.paired", body, item.name, "pair has no unique same-named interface item", item.line)
+                    else:
+                        self.model.pair_targets[(body.path, id(item))] = self._pair_target_provenance(resolution, matches)
+        for interface in self.model.interfaces:
+            if interface.kind == "provider":
                 continue
-            resolver = self.resolver_for(body, module)
-            implemented = self.model.implemented[module.path]
-            implemented_items: dict[str, list[_SemanticTarget]] = {}
-            for interface in implemented:
-                for target in self.model.interface_items(interface):
-                    implemented_items.setdefault(target.name, []).append(target)
-            for item in body.items:
+            source = interface.source
+            resolver = self.resolver_for(source, interface.module)
+            implemented = set(interface.implements)
+            for item in source.items:
                 if item.impl is None:
-                    if item.name in implemented_items:
-                        self.error("semantic.paired", body, item.name, "unpaired body item bears an implemented interface item's name", item.line)
                     continue
                 resolution = resolver.resolve(item.impl, relation=True)
-                interface = self._one_interface(resolution)
-                if interface is None or interface not in implemented:
-                    self.error("semantic.relations", body, item.impl, "impl relation does not name an interface this module implements", item.line)
+                provided = self._one_interface(resolution)
+                if provided is None or provided not in implemented:
+                    self.error("semantic.relations", source, item.impl, "public impl relation does not name a provider interface this consumer implements", item.line)
                     continue
-                self.model.pair_interfaces[(body.path, id(item))] = interface
-                matches = [target for target in self.model.interface_items(interface) if target.name == item.name]
+                self.model.pair_interfaces[(source.path, id(item))] = provided
+                matches = [target for target in self.model.interface_items(provided) if target.name == item.name]
                 if len(matches) != 1:
-                    self.error("semantic.paired", body, item.name, "pair has no unique same-named interface item", item.line)
+                    self.error("semantic.paired", source, item.name, "public pair has no unique same-named provider item", item.line)
                 else:
-                    self.model.pair_targets[(body.path, id(item))] = matches
+                    self.model.pair_targets[(source.path, id(item))] = self._pair_target_provenance(resolution, matches)
 
     def _check_body_unique_names(self) -> None:
         for module in self.package.modules:
@@ -2790,6 +3209,42 @@ class _SemanticChecker:
                 distinct_pairs = all(interface is not None for interface in interfaces) and len({id(interface) for interface in interfaces}) == len(items)
                 if not distinct_pairs:
                     self.error("semantic.unique-names", body, name, "body declares an item name more than once for one interface", items[1].line)
+
+    def _check_public_pair_unique_names(self) -> None:
+        for interface in self.model.interfaces:
+            groups: dict[str, list[Item]] = {}
+            for item in interface.source.items:
+                if item.impl is not None:
+                    groups.setdefault(item.name, []).append(item)
+            for name, items in groups.items():
+                if len(items) < 2:
+                    continue
+                interfaces = [
+                    self.model.pair_interfaces.get((interface.source.path, id(item)))
+                    for item in items
+                ]
+                distinct_pairs = all(provided is not None for provided in interfaces) and len({id(provided) for provided in interfaces}) == len(items)
+                if not distinct_pairs:
+                    self.error("semantic.unique-names", interface.source, name, "public pairs declare an item name more than once for one provider interface", items[1].line)
+
+    @staticmethod
+    def _pair_target_provenance(
+        resolution: _SemanticResolution,
+        matches: list[_SemanticTarget],
+    ) -> list[_SemanticTarget]:
+        if resolution.status != "ok" or len(resolution.targets) != 1:
+            return matches
+        public = resolution.targets[0]
+        return [
+            replace(
+                match,
+                external=match.external or public.external,
+                paired_half=True,
+                exposure=match.exposure or public.exposure,
+                exposure_chain=match.exposure_chain or public.exposure_chain,
+            )
+            for match in matches
+        ]
 
     @staticmethod
     def _one_interface(resolution: _SemanticResolution) -> _SemanticInterface | None:
@@ -2976,7 +3431,17 @@ class _SemanticChecker:
         for dependency in self.dependencies:
             if dependency.id in declared or dependency.name != parts[0]:
                 continue
-            model = self.models[id(dependency)]
+            model = self.models.get(id(dependency))
+            if model is None:
+                supplied = [candidate for candidate in self.dependencies if candidate is not dependency]
+                prepared = _SemanticChecker(dependency, supplied)
+                prepared._resolve_implements()
+                prepared._resolve_includes()
+                prepared._check_implementations()
+                prepared._resolve_exposures()
+                prepared._resolve_impl_items()
+                self.models[id(dependency)] = prepared.model
+                model = prepared.model
             root = next((module for module in dependency.modules if module.path == ""), None)
             if len(parts) == 1:
                 return True
@@ -3017,12 +3482,18 @@ class _SemanticChecker:
                     if not decision.active:
                         continue
                     fields = list(decision.fields.items())
-                    if not fields or fields[0][0] != "Stated by":
+                    stated_by_index = next(
+                        (index for index, (key, _value) in enumerate(fields) if key == "Stated by"),
+                        None,
+                    )
+                    if stated_by_index is None:
+                        continue
+                    if stated_by_index != 0:
                         self.error(
                             "semantic.stated-by-form",
                             source,
                             decision.id,
-                            "active decision's first field must be Stated by",
+                            "Stated by, when present, must be the active decision's first field",
                             decision.line,
                         )
                         continue
@@ -3044,14 +3515,14 @@ class _SemanticChecker:
                             resolver, reference, bare=bare
                         )
                         if resolution.status != "ok" or not any(
-                            target.kind in {"item", "body-item", "edition-item"}
+                            target.kind in {"item", "body-item", "edition-item", "interface", "module"}
                             for target in resolution.targets
                         ):
                             self.error(
                                 "semantic.stated-by-target",
                                 source,
                                 decision.id,
-                                f"Stated by reference [{reference}] does not land on one item",
+                                f"Stated by reference [{reference}] does not land on one item or unit",
                                 decision.line,
                             )
 
@@ -3088,47 +3559,15 @@ class _SemanticChecker:
                     continue
                 graph[origin_node].add(target_node)
 
-        counter = 0
-        indices: dict[tuple[str, int], int] = {}
-        low: dict[tuple[str, int], int] = {}
-        stack: list[tuple[str, int]] = []
-        on_stack: set[tuple[str, int]] = set()
-
-        def visit(node: tuple[str, int]) -> None:
-            nonlocal counter
-            indices[node] = low[node] = counter
-            counter += 1
-            stack.append(node)
-            on_stack.add(node)
-            for other in graph[node]:
-                if other not in indices:
-                    visit(other)
-                    low[node] = min(low[node], low[other])
-                elif other in on_stack:
-                    low[node] = min(low[node], indices[other])
-            if low[node] != indices[node]:
-                return
-            component: list[tuple[str, int]] = []
-            while True:
-                other = stack.pop()
-                on_stack.remove(other)
-                component.append(other)
-                if other == node:
-                    break
-            if len(component) > 1:
-                for member in component:
-                    source, item = nodes[member]
-                    self.error(
-                        "semantic.definition-cycle",
-                        source,
-                        item.name,
-                        "item definitions form a reference cycle",
-                        item.line,
-                    )
-
-        for node in graph:
-            if node not in indices:
-                visit(node)
+        for member in _graph_cycle_nodes(graph, include_self=False):
+            source, item = nodes[member]
+            self.error(
+                "semantic.definition-cycle",
+                source,
+                item.name,
+                "item definitions form a reference cycle",
+                item.line,
+            )
 
     def _compute_uses(self) -> None:
         for site, resolution in self.resolved_sites:
@@ -3182,8 +3621,21 @@ class _SemanticChecker:
             for target in self.model.interface_items(interface):
                 groups.setdefault(target.name, []).append(target)
             for name, targets in groups.items():
-                if len(_semantic_unique(targets)) > 1:
+                distinct = _semantic_unique(targets)
+                if len(distinct) > 1 and len({id(target.interface) for target in distinct}) > 1 and not self._distinct_public_pair_name(distinct):
                     self.error("semantic.unique-names", interface.source, name, "included interfaces expose colliding item names")
+
+    def _distinct_public_pair_name(self, targets: list[_SemanticTarget]) -> bool:
+        providers: list[_SemanticInterface] = []
+        for target in targets:
+            if target.kind != "item" or target.interface is None or target.item is None or target.item.impl is None:
+                return False
+            model = self.models.get(id(target.package), self.model)
+            provided = model.pair_interfaces.get((target.interface.source.path, id(target.item)))
+            if provided is None:
+                return False
+            providers.append(provided)
+        return len({id(provided) for provided in providers}) == len(providers)
 
     @staticmethod
     def _cycle_nodes(
@@ -3191,42 +3643,7 @@ class _SemanticChecker:
         *,
         include_self: bool,
     ) -> set[_SemanticInterface]:
-        index = 0
-        indices: dict[_SemanticInterface, int] = {}
-        low: dict[_SemanticInterface, int] = {}
-        stack: list[_SemanticInterface] = []
-        on_stack: set[_SemanticInterface] = set()
-        result: set[_SemanticInterface] = set()
-
-        def visit(node: _SemanticInterface) -> None:
-            nonlocal index
-            indices[node] = low[node] = index
-            index += 1
-            stack.append(node)
-            on_stack.add(node)
-            for other in graph.get(node, set()):
-                if other not in indices:
-                    visit(other)
-                    low[node] = min(low[node], low[other])
-                elif other in on_stack:
-                    low[node] = min(low[node], indices[other])
-            if low[node] == indices[node]:
-                component: list[_SemanticInterface] = []
-                while True:
-                    other = stack.pop()
-                    on_stack.remove(other)
-                    component.append(other)
-                    if other is node:
-                        break
-                if len(component) > 1:
-                    result.update(component)
-                elif include_self and node in graph.get(node, set()):
-                    result.add(node)
-
-        for node in graph:
-            if node not in indices:
-                visit(node)
-        return result
+        return _graph_cycle_nodes(graph, include_self=include_self)
 
     def _check_complete_uses(self) -> None:
         root = next((module for module in self.package.modules if module.path == ""), None)
@@ -3265,12 +3682,23 @@ class _SemanticChecker:
     def _edition_contract_item(target: _SemanticTarget, name: str) -> bool:
         if target.kind == "edition-item":
             return target.name == name
+        if (
+            target.kind != "item"
+            or target.item is None
+            or target.interface is None
+            or target.package.id != LANGUAGE_PACKAGE_ID
+        ):
+            return False
+        target_path = EDITION_PRELUDE[name].split(".")
+        if len(target_path) == 3:
+            module_path, interface_name, item_name = target_path
+        else:
+            module_path, item_name = target_path
+            interface_name = module_path
         return (
-            target.kind == "item"
-            and target.item is not None
-            and target.item.name == name
-            and target.interface is not None
-            and target.interface.module.name == "model"
+            target.interface.module.path == module_path
+            and target.interface.name == interface_name
+            and target.item.name == item_name
         )
 
     def _contract_reference(
@@ -3312,15 +3740,21 @@ class _SemanticChecker:
             or not self._contract_reference(resolver, trailing[1], "module")
         ):
             return None
-        expected_names = [reference[: -len(".default")] for reference in trailing[2:] if reference.endswith(".default")]
-        if len(expected_names) != len(trailing) - 2 or len(expected_names) != len(set(expected_names)):
-            return None
         expected: set[str] = set()
-        for name in expected_names:
-            module = self._direct_default_module(name)
-            if module is None:
+        root = next((module for module in self.package.modules if module.path == ""), None)
+        if root is None:
+            return None
+        for reference in trailing[2:]:
+            resolution = resolver.resolve(reference)
+            if resolution.status != "ok" or len(resolution.targets) != 1:
                 return None
-            expected.add(module)
+            target = resolution.targets[0]
+            if target.kind != "interface" or target.interface is None:
+                return None
+            module = target.interface.module
+            if not self._is_direct_part(module, root):
+                return None
+            expected.add(module.path)
         return subject, expected
 
     def _direct_default_module(self, name: str) -> str | None:
@@ -3433,18 +3867,12 @@ class _SemanticChecker:
                     goals.append(exposure)
 
         related: set[_SemanticExposure] = set()
-
-        def collect_ancestors(
-            exposure: _SemanticExposure,
-            stack: frozenset[_SemanticExposure],
-        ) -> bool:
-            if exposure in goals:
-                related.add(exposure)
-                return True
-            if exposure in stack:
-                return False
-            children = list(exposure.dependencies)
-            exposed = exposure.target
+        reachable = self.model.reachable_exposures()
+        reverse: dict[_SemanticExposure, set[_SemanticExposure]] = {}
+        reachable_set = set(reachable)
+        for parent in reachable:
+            children = list(parent.dependencies)
+            exposed = parent.target
             if (
                 exposed is not None
                 and exposed.package is self.package
@@ -3456,29 +3884,42 @@ class _SemanticChecker:
                     for candidate in self.model.exposures_by_module.get(exposed.module.path, [])
                     if candidate.target is not None
                 )
-            found = False
             for child in children:
-                if collect_ancestors(child, stack | {exposure}):
-                    found = True
-            if found:
-                related.add(exposure)
-            return found
-
-        for root in self.model.root_exposures():
-            collect_ancestors(root, frozenset())
+                if child in reachable_set:
+                    reverse.setdefault(child, set()).add(parent)
+        pending = list(goals)
+        while pending:
+            current = pending.pop()
+            if current in related:
+                continue
+            related.add(current)
+            pending.extend(reverse.get(current, set()))
         scope = set(related)
         for goal in goals:
             scope.update(self.model.reachable_exposures([goal]))
         return [
             exposure
-            for exposure in self.model.reachable_exposures()
+            for exposure in reachable
             if exposure in scope
         ]
 
     def _compute_public_closure(
         self,
         exposure_scope: Iterable[_SemanticExposure] | None = None,
+        _scheduler: dict | None = None,
     ) -> tuple[dict[tuple[str, int, str], tuple[_SemanticSite, _SemanticResolution]], PublicReading]:
+        initial_exposures = (
+            self.model.reachable_exposures()
+            if exposure_scope is None
+            else list(exposure_scope)
+        )
+        own_scheduler = _scheduler is None
+        scheduler = _scheduler if _scheduler is not None else {"pending": [], "queued": set(), "active": set(), "exposure_owners": {}}
+        marker = (
+            id(self.package),
+            tuple(sorted(self._exposure_descriptor(exposure) for exposure in initial_exposures)),
+        )
+        scheduler["active"].add(marker)
         sources: dict[str, SourceFile] = {}
         contract_sources: set[str] = set()
         module_paths: set[str] = set()
@@ -3494,13 +3935,53 @@ class _SemanticChecker:
                 module_paths.add(path)
                 path = self._parent_module_path(path)
 
+        exposure_owners: dict[int, tuple[_SemanticExposure, str]] = scheduler["exposure_owners"]
+
+        def exposure_owner(through: _SemanticExposure | None) -> str:
+            if through is None:
+                return self.package.id
+            marker = id(through)
+            cached = exposure_owners.get(marker)
+            if cached is not None and cached[0] is through:
+                return cached[1]
+            owner = next(
+                (
+                    model.package.id
+                    for model in self.models.values()
+                    if any(candidate is through for candidate in model.exposures)
+                ),
+                self.package.id,
+            )
+            exposure_owners[marker] = (through, owner)
+            return owner
+
+        def schedule_foreign(
+            target: _SemanticTarget,
+            through: _SemanticExposure | None,
+        ) -> None:
+            request = (
+                exposure_owner(through),
+                None
+                if through is None
+                else (*self._exposure_descriptor(through), through.line),
+                self._target_key(target),
+            )
+            if request in scheduler["queued"]:
+                return
+            scheduler["queued"].add(request)
+            scheduler["pending"].append((self, target, through))
+
         def merge_foreign(
             target: _SemanticTarget,
             through: _SemanticExposure | None = None,
+            _context: _SemanticChecker | None = None,
         ) -> None:
+            context = _context or self
             if through is None and target.exposure_chain:
-                for exposure in target.exposure_chain:
-                    merge_foreign(target, exposure)
+                schedule_foreign(target, target.exposure_chain[0])
+                return
+            if scheduler["active"]:
+                schedule_foreign(target, through)
                 return
             if through is None:
                 package = target.package
@@ -3508,7 +3989,7 @@ class _SemanticChecker:
                 owner = next(
                     (
                         model
-                        for model in self.models.values()
+                        for model in context.models.values()
                         if through in model.exposures
                     ),
                     None,
@@ -3519,9 +4000,12 @@ class _SemanticChecker:
                 target = replace(target, exposure=through)
             if id(package) not in foreign_checkers:
                 supplied = [
-                    candidate for candidate in self.dependencies if candidate is not package
+                    candidate for candidate in context.dependencies if candidate is not package
                 ]
-                checker = _SemanticChecker(package, supplied)
+                checker = _SemanticChecker(package, supplied, _prepare_dependencies=False)
+                if id(package) in context.models:
+                    checker.models.update(context.models)
+                    checker.model = context.models[id(package)]
                 checker.run(check_public_closure=False)
                 foreign_checkers[id(package)] = checker
             checker = foreign_checkers[id(package)]
@@ -3533,7 +4017,7 @@ class _SemanticChecker:
                 tuple(sorted(self._exposure_descriptor(exposure) for exposure in scope)),
             )
             if key not in foreign_readings:
-                _selected, foreign_readings[key] = checker._compute_public_closure(scope)
+                _selected, foreign_readings[key] = checker._compute_public_closure(scope, _scheduler=scheduler)
             reading = foreign_readings[key]
             for unit in reading.units:
                 key = (unit.package_id, unit.path)
@@ -3602,11 +4086,6 @@ class _SemanticChecker:
             if target.source is not None:
                 add_source(target.source)
 
-        initial_exposures = (
-            self.model.reachable_exposures()
-            if exposure_scope is None
-            else list(exposure_scope)
-        )
         for exposure in initial_exposures:
             if any(source is exposure.source for source in self.package.files):
                 add_exposure(exposure)
@@ -3640,6 +4119,12 @@ class _SemanticChecker:
                     if target.kind == "module" and target.module is not None:
                         add_module(target.module.path)
             changed = len(sources) != before
+
+        scheduler["active"].discard(marker)
+        if own_scheduler:
+            while scheduler["pending"]:
+                context, target, through = scheduler["pending"].pop()
+                merge_foreign(target, through, context)
 
         own_dependencies = tuple(sorted(selector.raw for selector in self.package.dependencies))
         own_units = [
@@ -3742,7 +4227,7 @@ def public_reading(
     supplied = tuple(dependency_packages)
     unsupported = [candidate for candidate in (package, *supplied) if candidate.edition != CURRENT_EDITION]
     if unsupported:
-        raise ValueError("public reading requires current edition 0.6.0 for every supplied package")
+        raise ValueError("public reading requires current edition 0.7.0 for every supplied package")
     checker = _SemanticChecker(package, supplied)
     checker.run()
     return checker.public_reading
@@ -3841,11 +4326,23 @@ def dependent_site_evidence(
             owner = checker.model.by_source.get(source.path)
             if owner is not None:
                 resolver = checker.resolver_for(source, module)
+                for reference in source.front.get("implements", []):
+                    if isinstance(reference, str):
+                        add(
+                            _SemanticSite(source, module, reference, 1, "implements"),
+                            resolver.resolve(reference, include_implemented=False, allow_parent=True, relation=True),
+                        )
                 for reference in source.front.get("includes", []):
                     if isinstance(reference, str):
                         add(
                             _SemanticSite(source, module, reference, 1, "includes"),
                             resolver.resolve(reference, relation=True),
+                        )
+                for item in source.items:
+                    if item.impl is not None:
+                        add(
+                            _SemanticSite(source, module, item.impl, item.line, "impl"),
+                            resolver.resolve(item.impl, relation=True),
                         )
     for module in package.modules:
         for source in module.files:
@@ -3893,10 +4390,190 @@ def dependent_site_evidence(
 
 
 @dataclass(frozen=True)
+class LifetimeDestination:
+    id: str
+    package: str
+    module: str
+
+
+@dataclass(frozen=True)
+class LifetimeMove:
+    old: str
+    kind: str
+    complete: bool
+    successors: tuple[LifetimeDestination, ...]
+
+
+@dataclass(frozen=True)
+class LifetimeStub:
+    id: str
+    successor: str
+    package: str
+    module: str
+
+
+@dataclass(frozen=True)
+class LifetimeRestoration:
+    id: str
+    package: str
+    module: str
+    source: str
+    uncommitted_successor: str
+
+
+@dataclass(frozen=True)
+class LifetimePlan:
+    path: str
+    moves: tuple[LifetimeMove, ...] = ()
+    stubs: tuple[LifetimeStub, ...] = ()
+    withdraw_uncommitted: tuple[str, ...] = ()
+    restore_committed: tuple[LifetimeRestoration, ...] = ()
+
+
+def _plan_keys(record: object, expected: set[str], label: str) -> dict:
+    if not isinstance(record, dict) or set(record) != expected:
+        raise ValueError(f"{label} must contain exactly {', '.join(sorted(expected))}")
+    return record
+
+
+def _plan_string(record: dict, key: str, label: str) -> str:
+    value = record.get(key)
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise ValueError(f"{label}.{key} must be one nonempty trimmed string")
+    return value
+
+
+def _plan_module(record: dict, key: str, label: str) -> str:
+    value = record.get(key)
+    if not isinstance(value, str) or not (value == "" or _valid_module_path(value)):
+        raise ValueError(f"{label}.{key} must be a canonical module path or the empty root path")
+    return value
+
+
+def load_lifetime_plan(path: str | os.PathLike[str]) -> LifetimePlan:
+    """Load the exhaustive, current-edition decision lifetime plan schema."""
+
+    plan_path = Path(path)
+    try:
+        with plan_path.open("rb") as stream:
+            data = tomllib.load(stream)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"cannot load lifetime plan {plan_path}: {error}") from error
+    allowed = {"version", "move", "stub", "withdraw_uncommitted", "restore_committed"}
+    if set(data) - allowed or data.get("version") != 1:
+        raise ValueError("lifetime plan requires version = 1 and only the lifetime record families")
+
+    moves: list[LifetimeMove] = []
+    seen_moves: set[str] = set()
+    raw_moves = data.get("move", [])
+    if not isinstance(raw_moves, list):
+        raise ValueError("move must be an array of tables")
+    for index, raw in enumerate(raw_moves):
+        label = f"move[{index}]"
+        record = _plan_keys(raw, {"old", "kind", "complete", "successors"}, label)
+        old = _plan_string(record, "old", label)
+        kind = _plan_string(record, "kind", label)
+        complete = record.get("complete")
+        raw_successors = record.get("successors")
+        if old in seen_moves or kind not in {"whole", "split"} or not isinstance(complete, bool):
+            raise ValueError(f"{label} has a duplicate old ID, invalid kind, or non-Boolean complete")
+        if not isinstance(raw_successors, list):
+            raise ValueError(f"{label}.successors must be an array of inline tables")
+        successors: list[LifetimeDestination] = []
+        for successor_index, raw_successor in enumerate(raw_successors):
+            successor_label = f"{label}.successors[{successor_index}]"
+            successor = _plan_keys(raw_successor, {"id", "package", "module"}, successor_label)
+            successors.append(LifetimeDestination(
+                _plan_string(successor, "id", successor_label),
+                _plan_string(successor, "package", successor_label),
+                _plan_module(successor, "module", successor_label),
+            ))
+        destinations = [(item.package, item.module) for item in successors]
+        successor_ids = [item.id for item in successors]
+        if (
+            (kind == "whole" and (len(successors) != 1 or not complete))
+            or (kind == "split" and (not successors or (complete and len(successors) < 2)))
+            or len(set(destinations)) != len(destinations)
+            or len(set(successor_ids)) != len(successor_ids)
+            or (kind == "split" and old in successor_ids)
+        ):
+            raise ValueError(f"{label} has an invalid, duplicate, self, or incomplete successor set")
+        seen_moves.add(old)
+        moves.append(LifetimeMove(old, kind, complete, tuple(successors)))
+
+    stubs: list[LifetimeStub] = []
+    seen_stubs: set[str] = set()
+    split_successors = {
+        move.old: {successor.id for successor in move.successors}
+        for move in moves
+        if move.kind == "split" and move.complete
+    }
+    raw_stubs = data.get("stub", [])
+    if not isinstance(raw_stubs, list):
+        raise ValueError("stub must be an array of tables")
+    for index, raw in enumerate(raw_stubs):
+        label = f"stub[{index}]"
+        record = _plan_keys(raw, {"id", "successor", "package", "module"}, label)
+        stub = LifetimeStub(
+            _plan_string(record, "id", label),
+            _plan_string(record, "successor", label),
+            _plan_string(record, "package", label),
+            _plan_module(record, "module", label),
+        )
+        if (
+            stub.id in seen_stubs
+            or (stub.id in seen_moves and stub.id not in split_successors)
+            or stub.id == stub.successor
+        ):
+            raise ValueError(f"{label} duplicates another record, combines a whole move with a stub, or names itself as successor")
+        if stub.id in split_successors and stub.successor not in split_successors[stub.id]:
+            raise ValueError(f"{label} must name one declared active successor of its complete split")
+        seen_stubs.add(stub.id)
+        stubs.append(stub)
+
+    withdrawals = data.get("withdraw_uncommitted", [])
+    if (
+        not isinstance(withdrawals, list)
+        or any(not isinstance(item, str) or not item.strip() or item != item.strip() for item in withdrawals)
+        or len(set(withdrawals)) != len(withdrawals)
+        or set(withdrawals) & (seen_moves | seen_stubs)
+    ):
+        raise ValueError("withdraw_uncommitted must be unique IDs disjoint from moves and stubs")
+
+    restorations: list[LifetimeRestoration] = []
+    raw_restorations = data.get("restore_committed", [])
+    if not isinstance(raw_restorations, list):
+        raise ValueError("restore_committed must be an array of tables")
+    for index, raw in enumerate(raw_restorations):
+        label = f"restore_committed[{index}]"
+        record = _plan_keys(
+            raw,
+            {"id", "package", "module", "source", "uncommitted_successor"},
+            label,
+        )
+        restoration = LifetimeRestoration(
+            _plan_string(record, "id", label),
+            _plan_string(record, "package", label),
+            _plan_module(record, "module", label),
+            _plan_string(record, "source", label),
+            _plan_string(record, "uncommitted_successor", label),
+        )
+        if restoration.id not in seen_stubs or restoration.uncommitted_successor not in withdrawals:
+            raise ValueError(f"{label} must pair a planned stub with its planned uncommitted withdrawal")
+        restorations.append(restoration)
+    if len({item.id for item in restorations}) != len(restorations):
+        raise ValueError("restore_committed IDs must be unique")
+    return LifetimePlan(
+        str(plan_path), tuple(moves), tuple(stubs), tuple(withdrawals), tuple(restorations)
+    )
+
+
+@dataclass(frozen=True)
 class _DecisionLocation:
     module: Module
     source: SourceFile
     decision: Decision
+    package_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -3908,14 +4585,14 @@ class _ItemLocation:
 
 def _decision_locations(package: Package) -> list[_DecisionLocation]:
     locations = [
-        _DecisionLocation(module, source, decision)
+        _DecisionLocation(module, source, decision, module.package_id or package.id)
         for module in package.modules
         for source in module.files
         if source.kind in {"decisions", "workspace decisions"}
         for decision in source.decisions
     ]
     locations.extend(
-        _DecisionLocation(module, source, decision)
+        _DecisionLocation(module, source, decision, module.package_id)
         for module, source in package.related_decisions
         for decision in source.decisions
     )
@@ -3954,10 +4631,10 @@ def _canonical_decision(text: str, *, without_successor: bool = False) -> str:
 
 def _decision_index(
     package: Package,
-) -> dict[tuple[str, str], list[_DecisionLocation]]:
-    index: dict[tuple[str, str], list[_DecisionLocation]] = {}
+) -> dict[tuple[str, str, str], list[_DecisionLocation]]:
+    index: dict[tuple[str, str, str], list[_DecisionLocation]] = {}
     for location in _decision_locations(package):
-        key = (location.module.path, location.decision.id)
+        key = (location.package_id, location.module.path, location.decision.id)
         index.setdefault(key, []).append(location)
     return index
 
@@ -3975,13 +4652,13 @@ def _lifetime_finding(
 
 
 def _successor_locations(
-    index: dict[tuple[str, str], list[_DecisionLocation]],
+    index: dict[tuple[str, str, str], list[_DecisionLocation]],
     location: _DecisionLocation,
     successor: str,
 ) -> list[_DecisionLocation]:
     """Resolve locally first; a pointer-only move may cross collection bounds."""
 
-    local = index.get((location.module.path, successor), [])
+    local = index.get((location.package_id, location.module.path, successor), [])
     if local or not _pointer_only_stub(location.decision):
         return local
     return [
@@ -3993,53 +4670,20 @@ def _successor_locations(
 
 
 def _successor_cycles(
-    index: dict[tuple[str, str], list[_DecisionLocation]]
-) -> set[tuple[str, str]]:
-    graph: dict[tuple[str, str], set[tuple[str, str]]] = {key: set() for key in index}
+    index: dict[tuple[str, str, str], list[_DecisionLocation]]
+) -> set[tuple[str, str, str]]:
+    graph: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {key: set() for key in index}
     for key, locations in index.items():
-        _module_path, decision_id = key
+        package_id, module_path, decision_id = key
         for location in locations:
             successor = location.decision.successor
             if successor is not None and successor != decision_id:
                 targets = _successor_locations(index, location, successor)
                 if len(targets) == 1:
                     target = targets[0]
-                    graph[key].add((target.module.path, successor))
+                    graph[key].add((target.package_id, target.module.path, successor))
 
-    counter = 0
-    indices: dict[tuple[str, str], int] = {}
-    low: dict[tuple[str, str], int] = {}
-    stack: list[tuple[str, str]] = []
-    on_stack: set[tuple[str, str]] = set()
-    cycles: set[tuple[str, str]] = set()
-
-    def visit(node: tuple[str, str]) -> None:
-        nonlocal counter
-        indices[node] = low[node] = counter
-        counter += 1
-        stack.append(node)
-        on_stack.add(node)
-        for other in graph[node]:
-            if other not in indices:
-                visit(other)
-                low[node] = min(low[node], low[other])
-            elif other in on_stack:
-                low[node] = min(low[node], indices[other])
-        if low[node] == indices[node]:
-            component: list[tuple[str, str]] = []
-            while True:
-                other = stack.pop()
-                on_stack.remove(other)
-                component.append(other)
-                if other == node:
-                    break
-            if len(component) > 1:
-                cycles.update(component)
-
-    for node in graph:
-        if node not in indices:
-            visit(node)
-    return cycles
+    return _graph_cycle_nodes(graph, include_self=False)
 
 
 def _pointer_only_stub(decision: Decision) -> bool:
@@ -4093,13 +4737,46 @@ def _committed_predecessor(
     )
 
 
+def _planned_moved_active(
+    index: dict[tuple[str, str, str], list[_DecisionLocation]],
+    plan: LifetimePlan | None,
+    predecessor: str,
+    successor: str,
+) -> bool:
+    """Resolve an explicit move end without treating an absent future portion as present."""
+
+    if plan is None:
+        return False
+    for move in plan.moves:
+        if move.old != predecessor:
+            continue
+        for destination in move.successors:
+            if destination.id != successor:
+                continue
+            occurrences = [
+                location
+                for locations in index.values()
+                for location in locations
+                if location.decision.id == successor
+            ]
+            matching = [
+                location for location in occurrences
+                if location.package_id == destination.package
+                and location.module.path == destination.module
+            ]
+            if len(occurrences) == 1 and len(matching) == 1 and matching[0].decision.active:
+                return True
+    return False
+
+
 def _dependent_pointer_migration(
-    index: dict[tuple[str, str], list[_DecisionLocation]],
+    index: dict[tuple[str, str, str], list[_DecisionLocation]],
     location: _DecisionLocation,
     old: Decision,
     current: Decision,
+    plan: LifetimePlan | None = None,
 ) -> bool:
-    """Accept only migration to the active end of the former successor's chain."""
+    """Accept old supersession chains and their explicit fresh active move ends."""
 
     if (
         not _pointer_only_stub(old)
@@ -4112,6 +4789,8 @@ def _dependent_pointer_migration(
     successor = old.successor
     followed_supersession = False
     while True:
+        if _planned_moved_active(index, plan, successor, current.successor):
+            return True
         locations = _successor_locations(index, location, successor)
         if len(locations) != 1:
             return False
@@ -4128,15 +4807,627 @@ def _dependent_pointer_migration(
         successor = candidate.successor
 
 
-def decision_lifetime_findings(
-    package: Package, baseline: Package | None = None, review: bool = False
+def _planned_pointer_declaration(
+    location: _DecisionLocation,
+    plan: LifetimePlan | None,
+) -> bool:
+    decision = location.decision
+    return (
+        plan is not None
+        and _pointer_only_stub(decision)
+        and decision.successor is not None
+        and any(
+            stub.id == decision.id
+            and stub.successor == decision.successor
+            and stub.package == location.package_id
+            and stub.module == location.module.path
+            for stub in plan.stubs
+        )
+    )
+
+
+def _unchanged_planned_pointer_migration(
+    committed: dict[tuple[str, str, str], list[_DecisionLocation]],
+    location: _DecisionLocation,
+    plan: LifetimePlan | None,
+) -> bool:
+    """A relocated stub may keep its committed pointer; its target is checked separately."""
+
+    decision = location.decision
+    if not _planned_pointer_declaration(location, plan):
+        return False
+    previous = [
+        candidate
+        for locations in committed.values()
+        for candidate in locations
+        if candidate.decision.id == decision.id
+    ]
+    return (
+        len(previous) == 1
+        and _pointer_only_stub(previous[0].decision)
+        and previous[0].decision.successor == decision.successor
+    )
+
+
+def _staged_workspace_baseline(current: Package, baseline: Package | None) -> Package | None:
+    """Load same-path current members omitted only from the intermediate baseline membership."""
+
+    if baseline is None or current.workspace is None or baseline.workspace is None:
+        return baseline
+    listed = {member.id for member in baseline.workspace_members}
+    additions: list[Package] = []
+    staged_paths: list[str] = []
+    for member in current.workspace_members:
+        if member.id in listed:
+            continue
+        try:
+            relative = member.root.relative_to(current.root)
+        except ValueError:
+            continue
+        candidate_root = baseline.root / relative
+        if not (candidate_root / "package.quoll.toml").is_file():
+            continue
+        candidate = load_package(candidate_root, baseline=True)
+        if candidate.id != member.id or candidate.edition != CURRENT_EDITION:
+            continue
+        additions.append(candidate)
+        listed.add(candidate.id)
+        staged_paths.append(relative.as_posix())
+    if not additions:
+        return baseline
+
+    def is_staged_module(module: Module) -> bool:
+        return any(
+            module.path == path or module.path.startswith(path + "/")
+            for path in staged_paths
+        )
+
+    return Package(
+        root=baseline.root,
+        name=baseline.name,
+        id=baseline.id,
+        edition=baseline.edition,
+        description=baseline.description,
+        dependencies=list(baseline.dependencies),
+        modules=[module for module in baseline.modules if not is_staged_module(module)],
+        manifest=baseline.manifest,
+        membership=baseline.membership,
+        workspace=baseline.workspace,
+        lock=baseline.lock,
+        workspace_members=[*baseline.workspace_members, *additions],
+        related_decisions=list(baseline.related_decisions),
+        findings=list(baseline.findings),
+        _parse_findings=list(baseline._parse_findings),
+    )
+
+
+def _combined_lifetime_package(packages: Iterable[Package]) -> Package:
+    supplied = tuple(packages)
+    related = {} if any(
+        candidate.manifest is None and candidate.workspace is not None for candidate in supplied
+    ) else {
+        source.path: (module, source)
+        for package in supplied
+        for module, source in package.related_decisions
+    }
+    return Package(
+        root=supplied[0].root if supplied else Path("."),
+        name="lifetime",
+        id="<lifetime>",
+        modules=[module for package in supplied for module in package.modules],
+        related_decisions=list(related.values()),
+        workspace_members=list(supplied),
+    )
+
+
+def _global_decision_index(
+    index: dict[tuple[str, str, str], list[_DecisionLocation]],
+) -> dict[str, list[_DecisionLocation]]:
+    result: dict[str, list[_DecisionLocation]] = {}
+    for locations in index.values():
+        for location in locations:
+            result.setdefault(location.decision.id, []).append(location)
+    return result
+
+
+def _plan_finding(plan: LifetimePlan, rule: str, subject: str, detail: str) -> Finding:
+    return Finding(rule, "error", plan.path, subject, detail)
+
+
+def _decision_source_paths(
+    baseline: Package | None,
+    locations: list[_DecisionLocation],
+    plan: LifetimePlan,
+    identifier: str,
+) -> tuple[str, ...]:
+    """Map baseline decisions to exact repository-relative sources, failing closed if unknown."""
+
+    sources = {
+        restoration.source
+        for restoration in plan.restore_committed
+        if restoration.uncommitted_successor == identifier
+    }
+    if baseline is not None:
+        for location in locations:
+            source = Path(location.source.path)
+            if source.is_absolute() or ".." in source.parts:
+                continue
+            owners = [
+                candidate for candidate in baseline.workspace_members
+                if any(module is location.module for module in candidate.modules)
+                or any(module is location.module for module, _source in candidate.related_decisions)
+            ]
+            for owner in owners:
+                try:
+                    owner_path = owner.root.relative_to(baseline.root)
+                except ValueError:
+                    continue
+                sources.add((owner_path / source).as_posix())
+    return tuple(sorted(sources))
+
+
+def _git_id_absent(
+    git_root: Path, identifier: str, decision_sources: tuple[str, ...]
+) -> tuple[bool, str]:
+    if not decision_sources:
+        return False, "no baseline decision source is available for committed-absence evidence"
+    result = subprocess.run(
+        [
+            "git", "-C", str(git_root), "log", "--all", "--format=%H",
+            f"-S{identifier}", "--", *(f":(literal){source}" for source in decision_sources),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    source_detail = ", ".join(decision_sources)
+    if result.returncode != 0:
+        return False, f"Git decision-source history evidence failed for {source_detail}: {result.stderr.strip()}"
+    if result.stdout.strip():
+        return False, f"ID occurs in committed decision-source history: {source_detail}"
+    return True, f"ID is absent from committed decision-source history: {source_detail}"
+
+
+def _restored_committed_decision(
+    plan: LifetimePlan,
+    restoration: LifetimeRestoration,
+    baseline_locations: list[_DecisionLocation],
+    git_root: Path | None,
+    absence_cache: dict[str, tuple[bool, str]],
+    decision_sources: tuple[str, ...],
+) -> tuple[Decision | None, list[Finding]]:
+    findings: list[Finding] = []
+    if git_root is None:
+        return None, [_plan_finding(
+            plan, "lifetime.restoration-unproved", restoration.id,
+            "restoration requires --lifetime-git-root and read-only Git evidence",
+        )]
+    if len(baseline_locations) != 1:
+        return None, [_plan_finding(
+            plan, "lifetime.restoration-shape", restoration.id,
+            "the working-tree baseline must contain exactly one restored ID",
+        )]
+    location = baseline_locations[0]
+    old = location.decision
+    source_matches = (
+        location.source.path == restoration.source
+        or restoration.source.endswith("/" + location.source.path)
+    )
+    if (
+        location.package_id != restoration.package
+        or location.module.path != restoration.module
+        or not source_matches
+        or not _pointer_only_stub(old)
+        or old.successor != restoration.uncommitted_successor
+    ):
+        findings.append(_plan_finding(
+            plan, "lifetime.restoration-shape", restoration.id,
+            "baseline is not the declared pointer-only uncommitted amendment at its recorded destination",
+        ))
+    committed = subprocess.run(
+        ["git", "-C", str(git_root), "show", f"HEAD:{restoration.source}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if committed.returncode != 0:
+        findings.append(_plan_finding(
+            plan, "lifetime.restoration-unproved", restoration.id,
+            "cannot read the recorded HEAD decision source: " + committed.stderr.decode("utf-8", "replace").strip(),
+        ))
+        return None, findings
+    try:
+        text = committed.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        findings.append(_plan_finding(
+            plan, "lifetime.restoration-unproved", restoration.id,
+            "the recorded HEAD decision source is not UTF-8",
+        ))
+        return None, findings
+    source = SourceFile(path=restoration.source, kind="decisions", text=text)
+    _parse_decisions(source, text.splitlines(keepends=True))
+    predecessors = [decision for decision in source.decisions if decision.id == restoration.id]
+    if len(predecessors) != 1 or not predecessors[0].active or predecessors[0].successor is not None:
+        findings.append(_plan_finding(
+            plan, "lifetime.restoration-unproved", restoration.id,
+            "HEAD does not contain exactly one active committed predecessor",
+        ))
+        return None, findings
+    absent = absence_cache.get(restoration.uncommitted_successor)
+    if absent is None:
+        absent = _git_id_absent(git_root, restoration.uncommitted_successor, decision_sources)
+        absence_cache[restoration.uncommitted_successor] = absent
+    if not absent[0]:
+        findings.append(_plan_finding(
+            plan, "lifetime.restoration-unproved", restoration.uncommitted_successor,
+            absent[1],
+        ))
+        return None, findings
+    return predecessors[0], findings
+
+
+def _unchanged_existing_move_successor(
+    move: LifetimeMove,
+    destination: LifetimeDestination,
+    committed: list[_DecisionLocation],
+    current: list[_DecisionLocation],
+) -> bool:
+    """Recognize only an exact active move successor already present in the immediate baseline."""
+
+    if move.kind not in {"whole", "split"} or len(committed) != 1 or len(current) != 1:
+        return False
+    previous = committed[0]
+    location = current[0]
+    expected = move.old if move.kind == "whole" else f"{move.old}, in part"
+    return (
+        previous.package_id == destination.package
+        and location.package_id == destination.package
+        and previous.module.path == destination.module
+        and location.module.path == destination.module
+        and previous.decision.active
+        and location.decision.active
+        and _decision_field(previous.decision, "Formerly") == expected
+        and _decision_field(location.decision, "Formerly") == expected
+        and previous.decision.text == location.decision.text
+    )
+
+
+def _unchanged_relocated_stub(
+    stub: LifetimeStub,
+    committed: list[_DecisionLocation],
+    current: list[_DecisionLocation],
+) -> bool:
+    """Recognize an unchanged pointer at its planned destination amid its staged old copies."""
+
+    if len(current) != 1 or not _pointer_only_stub(current[0].decision):
+        return False
+    location = current[0]
+    previous = [
+        candidate for candidate in committed
+        if candidate.package_id == stub.package and candidate.module.path == stub.module
+    ]
+    return (
+        location.package_id == stub.package
+        and location.module.path == stub.module
+        and location.decision.successor == stub.successor
+        and len(previous) == 1
+        and all(_pointer_only_stub(candidate.decision) for candidate in committed)
+        and previous[0].decision.successor == stub.successor
+        and previous[0].decision.text == location.decision.text
+    )
+
+
+def _planned_decision_lifetime_findings(
+    package: Package,
+    baseline: Package | None,
+    review: bool,
+    plan: LifetimePlan,
+    git_root: Path | None,
 ) -> list[Finding]:
-    """Check committed decision persistence and all current successor links."""
+    """Validate only mechanical identities, destinations, links and planned sets."""
 
     findings: list[Finding] = []
     current = _decision_index(package)
     committed = _decision_index(baseline) if baseline is not None else {}
-    baseline_ids = {decision_id for _, decision_id in committed}
+    global_current = _global_decision_index(current)
+    global_committed = _global_decision_index(committed)
+    baseline_ids = set(global_committed)
+    planned_old_ids = {move.old for move in plan.moves}
+    planned_stub_ids = {stub.id for stub in plan.stubs}
+    authorized_absent = planned_old_ids | planned_stub_ids | set(plan.withdraw_uncommitted)
+    visible = {
+        member.id
+        for view in (package, baseline)
+        if view is not None
+        for member in view.workspace_members
+        if member.id
+    }
+    for record_package in [
+        *(successor.package for move in plan.moves if move.complete for successor in move.successors),
+        *(stub.package for stub in plan.stubs),
+        *(restoration.package for restoration in plan.restore_committed),
+    ]:
+        if record_package not in visible:
+            findings.append(_plan_finding(
+                plan, "lifetime.plan-scope", record_package,
+                "package-scoped check cannot see a required old/new surface; use a scoped plan or workspace mode",
+            ))
+    if baseline is None and (plan.moves or plan.stubs or plan.withdraw_uncommitted or plan.restore_committed):
+        findings.append(_plan_finding(
+            plan, "lifetime.plan-baseline", "baseline",
+            "a nonempty lifetime plan requires an explicit baseline",
+        ))
+
+    absence_cache: dict[str, tuple[bool, str]] = {}
+    withdrawal_sources = {
+        identifier: _decision_source_paths(
+            baseline, global_committed.get(identifier, []), plan, identifier
+        )
+        for identifier in plan.withdraw_uncommitted
+    }
+    restored: dict[str, Decision] = {}
+    for restoration in plan.restore_committed:
+        predecessor, restoration_findings = _restored_committed_decision(
+            plan,
+            restoration,
+            global_committed.get(restoration.id, []),
+            git_root,
+            absence_cache,
+            withdrawal_sources.get(restoration.uncommitted_successor, (restoration.source,)),
+        )
+        findings.extend(restoration_findings)
+        if predecessor is not None:
+            restored[restoration.id] = predecessor
+
+    for identifier in plan.withdraw_uncommitted:
+        if identifier in global_current:
+            findings.append(_plan_finding(
+                plan, "lifetime.withdrawal-present", identifier,
+                "an ID planned for withdrawal remains in a current decision collection",
+            ))
+        if git_root is None:
+            findings.append(_plan_finding(
+                plan, "lifetime.withdrawal-unproved", identifier,
+                "uncommitted withdrawal requires --lifetime-git-root evidence",
+            ))
+            continue
+        absent = absence_cache.get(identifier)
+        if absent is None:
+            absent = _git_id_absent(git_root, identifier, withdrawal_sources[identifier])
+            absence_cache[identifier] = absent
+        if not absent[0]:
+            findings.append(_plan_finding(
+                plan, "lifetime.withdrawal-unproved", identifier, absent[1]
+            ))
+
+    findings.extend(_decision_lifetime_history_findings(
+        package, baseline, review=review, lifetime_plan=plan, restored=restored
+    ))
+    findings = [
+        finding for finding in findings
+        if not (finding.rule == "lifetime.withdrawn" and finding.subject in authorized_absent)
+    ]
+
+    for move in plan.moves:
+        old_locations = global_committed.get(move.old, [])
+        if len(old_locations) != 1 or not old_locations[0].decision.active:
+            findings.append(_plan_finding(
+                plan, "lifetime.plan-old", move.old,
+                "the plan requires exactly one active baseline predecessor",
+            ))
+        elif old_locations[0].package_id not in visible:
+            findings.append(_plan_finding(
+                plan, "lifetime.plan-scope", old_locations[0].package_id,
+                f"old surface for {move.old} is not visible in package mode",
+            ))
+        for successor in move.successors:
+            occurrences = global_current.get(successor.id, [])
+            same_id_whole = move.kind == "whole" and successor.id == move.old
+            changed_destination = bool(old_locations) and (
+                old_locations[0].package_id != successor.package
+                or old_locations[0].module.path != successor.module
+            )
+            if same_id_whole and not changed_destination:
+                findings.append(_plan_finding(
+                    plan, "lifetime.same-id-destination", successor.id,
+                    "a same-ID whole move requires an exact changed package/module destination",
+                ))
+            existing = _unchanged_existing_move_successor(
+                move, successor, global_committed.get(successor.id, []), occurrences
+            )
+            if successor.id in baseline_ids and not existing and not (same_id_whole and changed_destination):
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-stale", successor.id,
+                    f"successor for {move.old} was already committed and is not fresh",
+                ))
+            matching = [
+                location for location in occurrences
+                if location.package_id == successor.package
+                and location.module.path == successor.module
+            ]
+            elsewhere = [
+                location for location in occurrences
+                if location not in matching
+            ]
+            if elsewhere:
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-destination", successor.id,
+                    f"successor for {move.old} occurs outside {successor.package}:{successor.module}",
+                ))
+            if len(matching) > 1:
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-ambiguous", successor.id,
+                    f"multiple destinations claim the successor for {move.old}",
+                ))
+            if not matching:
+                if move.complete:
+                    findings.append(_plan_finding(
+                        plan, "lifetime.successor-missing", successor.id,
+                        f"complete {move.kind} set for {move.old} lacks its declared destination",
+                    ))
+                continue
+            location = matching[0]
+            decision = location.decision
+            expected = move.old if move.kind == "whole" else f"{move.old}, in part"
+            formerly = _decision_field(decision, "Formerly")
+            if not decision.active or formerly != expected:
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-formerly", successor.id,
+                    f"successor must be fresh active and carry exactly Formerly {expected}",
+                ))
+        old_current = global_current.get(move.old, [])
+        allowed_old_current = False
+        if move.complete and move.kind == "whole" and len(move.successors) == 1:
+            successor = move.successors[0]
+            allowed_old_current = (
+                successor.id == move.old
+                and bool(old_locations)
+                and (
+                    old_locations[0].package_id != successor.package
+                    or old_locations[0].module.path != successor.module
+                )
+                and len(old_current) == 1
+            )
+            if allowed_old_current:
+                location = old_current[0]
+                allowed_old_current = (
+                    location.package_id == successor.package
+                    and location.module.path == successor.module
+                    and location.decision.active
+                    and _decision_field(location.decision, "Formerly") == move.old
+                )
+        elif move.complete and move.kind == "split":
+            split_stubs = [stub for stub in plan.stubs if stub.id == move.old]
+            if len(split_stubs) == 1 and len(old_current) == 1:
+                stub = split_stubs[0]
+                location = old_current[0]
+                allowed_old_current = (
+                    _pointer_only_stub(location.decision)
+                    and location.decision.successor == stub.successor
+                    and location.package_id == stub.package
+                    and location.module.path == stub.module
+                )
+        if move.complete:
+            if old_current and not allowed_old_current:
+                findings.append(_plan_finding(
+                    plan, "lifetime.move-old-present", move.old,
+                    "a complete whole/split move requires the old ID to be absent",
+                ))
+        elif (
+            len(old_current) != 1
+            or not old_current[0].decision.active
+            or not old_locations
+            or old_current[0].package_id != old_locations[0].package_id
+            or old_current[0].module.path != old_locations[0].module.path
+        ):
+            findings.append(_plan_finding(
+                plan, "lifetime.incomplete-old", move.old,
+                "an incomplete split retains exactly one original active ID at its old destination",
+            ))
+        claimed = []
+        for location in _decision_locations(package):
+            formerly = _decision_field(location.decision, "Formerly")
+            if location.decision.active and formerly in {move.old, f"{move.old}, in part"}:
+                claimed.append(location.decision.id)
+        unexpected = set(claimed) - {successor.id for successor in move.successors}
+        for identifier in sorted(unexpected):
+            findings.append(_plan_finding(
+                plan, "lifetime.successor-unexpected", identifier,
+                f"unplanned whole/split successor claims Formerly {move.old}",
+            ))
+
+    for stub in plan.stubs:
+        old_locations = global_committed.get(stub.id, [])
+        new_locations = global_current.get(stub.id, [])
+        unchanged_relocation = _unchanged_relocated_stub(stub, old_locations, new_locations)
+        if len(old_locations) != 1 and not unchanged_relocation:
+            findings.append(_plan_finding(
+                plan, "lifetime.stub-old", stub.id,
+                "a planned stub requires exactly one committed baseline ID or one unchanged relocated destination",
+            ))
+            continue
+        matching = [
+            location for location in new_locations
+            if location.package_id == stub.package and location.module.path == stub.module
+        ]
+        if len(matching) != 1 or len(new_locations) != 1:
+            findings.append(_plan_finding(
+                plan, "lifetime.stub-destination", stub.id,
+                f"stub must occur exactly once at {stub.package}:{stub.module}",
+            ))
+            continue
+        location = matching[0]
+        decision = location.decision
+        if not _pointer_only_stub(decision) or decision.successor != stub.successor:
+            findings.append(_plan_finding(
+                plan, "lifetime.stub-shape", stub.id,
+                f"stub must be pointer-only and name exactly {stub.successor}",
+            ))
+            continue
+        if unchanged_relocation:
+            continue
+        old = restored.get(stub.id, old_locations[0].decision)
+        if old.active:
+            if stub.successor in baseline_ids:
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-stale", stub.successor,
+                    f"successor for {stub.id} was already committed and is not fresh",
+                ))
+        elif old.successor != stub.successor:
+            if not _dependent_pointer_migration(current, location, old, decision, plan):
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-changed", stub.id,
+                    "a committed stub may retarget only along its former successor's supersession chain",
+                ))
+            elif stub.successor in baseline_ids:
+                findings.append(_plan_finding(
+                    plan, "lifetime.successor-stale", stub.successor,
+                    f"retargeted successor for {stub.id} was already committed and is not fresh",
+                ))
+
+    planned_links = {
+        (successor.id, move.old if move.kind == "whole" else f"{move.old}, in part")
+        for move in plan.moves for successor in move.successors
+    }
+    for location in _decision_locations(package):
+        decision = location.decision
+        formerly = _decision_field(decision, "Formerly")
+        if formerly is not None and decision.active:
+            previous = global_committed.get(decision.id, [])
+            inherited = any(_decision_field(item.decision, "Formerly") == formerly for item in previous)
+            if not inherited and (decision.id, formerly) not in planned_links:
+                findings.append(_plan_finding(
+                    plan, "lifetime.formerly-forged", decision.id,
+                    f"Formerly {formerly} is not an inherited field or planned successor link",
+                ))
+        previous = global_committed.get(decision.id, [])
+        if (
+            not decision.active
+            and decision.id not in planned_stub_ids
+            and len(previous) == 1
+            and previous[0].decision.active
+        ):
+            findings.append(_plan_finding(
+                plan, "lifetime.stub-unplanned", decision.id,
+                "a new supersession/stub requires an explicit planned record",
+            ))
+    return _sorted_findings(findings)
+
+
+def _decision_lifetime_history_findings(
+    package: Package,
+    baseline: Package | None = None,
+    review: bool = False,
+    lifetime_plan: LifetimePlan | None = None,
+    restored: dict[str, Decision] | None = None,
+) -> list[Finding]:
+    """Check committed decision persistence, with narrowly plan-aware pointer moves."""
+
+    findings: list[Finding] = []
+    current = _decision_index(package)
+    committed = _decision_index(baseline) if baseline is not None else {}
+    baseline_ids = {decision_id for _, _, decision_id in committed}
 
     global_current: dict[str, list[_DecisionLocation]] = {}
     for location in _decision_locations(package):
@@ -4154,7 +5445,7 @@ def decision_lifetime_findings(
         )
 
     for key, locations in current.items():
-        module_path, decision_id = key
+        _package_id, _module_path, decision_id = key
         for location in locations:
             decision = location.decision
             successor = decision.successor
@@ -4178,7 +5469,15 @@ def decision_lifetime_findings(
             if baseline is None:
                 continue
             if previous_locations is None:
-                if successor is not None and successor != decision_id and successor in baseline_ids:
+                unchanged_planned_pointer = _unchanged_planned_pointer_migration(
+                    committed, location, lifetime_plan
+                )
+                if (
+                    not unchanged_planned_pointer
+                    and successor is not None
+                    and successor != decision_id
+                    and successor in baseline_ids
+                ):
                     _lifetime_finding(
                         findings,
                         "lifetime.successor-stale",
@@ -4188,6 +5487,7 @@ def decision_lifetime_findings(
                 continue
 
             old = _committed_predecessor(previous_locations, location).decision
+            old = (restored or {}).get(decision.id, old)
             if not _decision_history_matches(old, decision):
                 altered_history = successor is not None or old.successor is not None
                 if altered_history or review:
@@ -4203,7 +5503,11 @@ def decision_lifetime_findings(
                         "error" if altered_history else "review",
                     )
             pointer_migration = _dependent_pointer_migration(
-                current, location, old, decision
+                current,
+                location,
+                old,
+                decision,
+                lifetime_plan if _planned_pointer_declaration(location, lifetime_plan) else None,
             )
             if old.successor is not None and successor != old.successor:
                 if not pointer_migration:
@@ -4254,6 +5558,26 @@ def decision_lifetime_findings(
                 "successor links form a cycle",
             )
     return _sorted_findings(findings)
+
+
+def decision_lifetime_findings(
+    package: Package,
+    baseline: Package | None = None,
+    review: bool = False,
+    lifetime_plan: LifetimePlan | None = None,
+    git_root: str | os.PathLike[str] | None = None,
+) -> list[Finding]:
+    """Check committed decision persistence and all current successor links."""
+
+    if lifetime_plan is not None:
+        return _planned_decision_lifetime_findings(
+            package,
+            baseline,
+            review,
+            lifetime_plan,
+            Path(git_root) if git_root is not None else None,
+        )
+    return _decision_lifetime_history_findings(package, baseline, review=review)
 
 
 _NEGATIVE_PATTERNS = tuple(
@@ -4631,9 +5955,7 @@ def _bare_candidates(package: Package, review: bool) -> list[Finding]:
                     )
             if review:
                 for name in singles:
-                    suggestion = name
-                    if source.kind == "workspace decisions":
-                        suggestion = _item_reference(checker, source, name, reference_graph) or name
+                    suggestion = _item_reference(checker, source, name, reference_graph) or name
                     expression = "(?:" + "|".join(map(re.escape, _word_forms(name))) + ")"
                     pattern = re.compile(rf"(?<![\w-]){expression}(?![\w-])")
                     for match in pattern.finditer(masked):
@@ -4703,14 +6025,43 @@ def prose_findings(
     return _sorted_findings(findings)
 
 
+def _dependency_surface_findings(
+    package: Package,
+    dependencies: tuple[Package, ...],
+    role: str,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for selector in package.dependencies:
+        matching = [dependency for dependency in dependencies if dependency.id == selector.id]
+        if len(matching) == 1:
+            continue
+        detail = (
+            f"declared {role} dependency surface is missing"
+            if not matching
+            else f"declared {role} dependency surface is ambiguous"
+        )
+        findings.append(Finding(
+            "semantic.dependency-surface",
+            "error",
+            "package.quoll.toml",
+            selector.id,
+            detail,
+            package_id=package.id,
+        ))
+    return findings
+
+
 def check_package(
     package: Package,
     baseline: Package | None = None,
     dependency_packages: Iterable[Package] = (),
     review: bool = False,
     baseline_dependency_packages: Iterable[Package] | None = None,
+    lifetime_plan: LifetimePlan | None = None,
+    lifetime_git_root: str | os.PathLike[str] | None = None,
+    check_decision_lifetime: bool = True,
 ) -> list[Finding]:
-    """Aggregate current checks, suppressing only exact committed finding keys."""
+    """Aggregate current checks, with one planned lifetime evaluation when requested."""
 
     dependencies = tuple(dependency_packages)
     baseline_dependencies = (
@@ -4750,31 +6101,123 @@ def check_package(
             for finding in baseline.findings
             if finding.rule in EDITION_FINDING_RULES
         )
-    current.extend(decision_lifetime_findings(package, baseline, review=review))
+    current.extend(_dependency_surface_findings(package, dependencies, "current"))
+    if baseline is not None:
+        current.extend(
+            replace(finding, package_id=baseline.id)
+            for finding in _dependency_surface_findings(baseline, baseline_dependencies, "baseline")
+        )
+    if not check_decision_lifetime:
+        pass
+    elif lifetime_plan is None:
+        current.extend(decision_lifetime_findings(package, baseline, review=review))
+    else:
+        current_view = _combined_lifetime_package((package, *dependencies))
+        baseline_view = (
+            _combined_lifetime_package((baseline, *baseline_dependencies))
+            if baseline is not None
+            else None
+        )
+        current.extend(decision_lifetime_findings(
+            current_view,
+            baseline_view,
+            review=review,
+            lifetime_plan=lifetime_plan,
+            git_root=lifetime_git_root,
+        ))
     if not review:
         current = [finding for finding in current if finding.severity == "error"]
     return _sorted_findings(current)
+
+
+def _unique_workspace_members(
+    members: list[Package],
+    role: str,
+) -> tuple[dict[str, Package], list[Finding]]:
+    """Reject every duplicate ID set before constructing a routing dictionary."""
+
+    identifiers = [member.id for member in members]
+    duplicate_ids = sorted({identifier for identifier in identifiers if identifiers.count(identifier) > 1})
+    findings = [
+        Finding(
+            "semantic.duplicate-package-id",
+            "error",
+            "workspace.quoll.toml",
+            identifier,
+            f"{role} workspace has duplicate member package ID; member paths: " + ", ".join(
+                sorted(member.root.name for member in members if member.id == identifier)
+            ),
+        )
+        for identifier in duplicate_ids
+    ]
+    unique = {
+        member.id: member
+        for member in members
+        if member.id not in duplicate_ids
+    }
+    return unique, findings
 
 
 def check_workspace(
     package: Package,
     baseline: Package | None = None,
     review: bool = False,
+    lifetime_plan: LifetimePlan | None = None,
+    lifetime_git_root: str | os.PathLike[str] | None = None,
 ) -> list[Finding]:
-    """Check current members independently together with workspace decisions."""
+    """Check members with automatic same-role member surfaces and one global plan."""
 
-    findings = list(check_package(package, baseline, review=review))
-    baseline_members = {
-        member.id: member for member in (baseline.workspace_members if baseline else [])
-    }
+    findings = list(check_package(
+        package,
+        baseline,
+        review=review,
+        check_decision_lifetime=lifetime_plan is None,
+    ))
+    _current_members, current_duplicates = _unique_workspace_members(
+        package.workspace_members, "current"
+    )
+    baseline_members, baseline_duplicates = _unique_workspace_members(
+        baseline.workspace_members if baseline else [], "baseline"
+    )
+    findings.extend(current_duplicates)
+    findings.extend(baseline_duplicates)
     for member in package.workspace_members:
-        findings.extend(
-            check_package(
-                member,
-                baseline_members.get(member.id),
-                review=review,
-            )
+        baseline_member = baseline_members.get(member.id)
+        dependencies = tuple(
+            candidate
+            for selector in member.dependencies
+            for candidate in package.workspace_members
+            if candidate.id == selector.id
         )
+        baseline_dependencies = tuple(
+            candidate
+            for selector in (baseline_member.dependencies if baseline_member else ())
+            for candidate in (baseline.workspace_members if baseline else ())
+            if candidate.id == selector.id
+        )
+        findings.extend(check_package(
+            member,
+            baseline_member,
+            dependency_packages=dependencies,
+            baseline_dependency_packages=baseline_dependencies,
+            review=review,
+            check_decision_lifetime=lifetime_plan is None,
+        ))
+    if lifetime_plan is not None:
+        current_view = _combined_lifetime_package((package, *package.workspace_members))
+        lifetime_baseline = _staged_workspace_baseline(package, baseline)
+        baseline_view = (
+            _combined_lifetime_package((lifetime_baseline, *lifetime_baseline.workspace_members))
+            if lifetime_baseline is not None
+            else None
+        )
+        findings.extend(decision_lifetime_findings(
+            current_view,
+            baseline_view,
+            review=review,
+            lifetime_plan=lifetime_plan,
+            git_root=lifetime_git_root,
+        ))
     return _sorted_findings(findings)
 
 

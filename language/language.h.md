@@ -1,15 +1,18 @@
 +++
+kind = "consumer"
+prelude = ["package", "module", "item", "decision"]
 [exposes]
 default = "default"
-layout = "layout.default"
-grammar = "grammar.default"
-source = "source.default"
+"semantics.reference" = "semantics.reference"
+"semantics.design" = "semantics.design"
+"semantics.decisions" = "semantics.decisions"
+"semantics.graph" = "semantics.graph"
+"semantics.rich" = "semantics.rich"
+"workflow.profile" = "workflow.profile"
+"workflow.generation" = "workflow.generation"
+"workflow.evolution" = "workflow.evolution"
+"workflow.composition" = "workflow.composition"
 principles = "principles.default"
-"model.kernel" = "model.kernel"
-"model.graph" = "model.graph"
-"model.rich" = "model.rich"
-"model.profile" = "model.profile"
-"model.generation" = "model.generation"
 +++
 What the language is, for whoever reads or writes a [package] in it, agent or person: its [purpose], its [reach], its [writers] and [readers], its [goal], the open [measure] that is to check it and [pilot evidence] that informs it, the open [structural tooling] direction, its [paradigm] and [character], and how its statements are [formal].
 
@@ -18,13 +21,13 @@ What the language is, for whoever reads or writes a [package] in it, agent or pe
 ```
   purpose         a language for the maintained source of a system: permanent non-code contracts and
                   abstract designs, canonical native code with its [decision]s, canonical Quoll and
-                  mixed sources, and the derived [model.kernel.target]s and temporary design views
-                  around them; every local agent-authored change is
-                  [model.kernel.generation activity], while [model.kernel.source] and
-                  [model.kernel.target] distinguish authority rather than who writes
+                  mixed sources, and the derived [workflow.generation.target]s and temporary design
+                  views around them; every local agent-authored change is
+                  [workflow.generation.generation activity], while [workflow.generation.source] and
+                  [workflow.generation.target] distinguish authority rather than who writes
   reach           any system designed over a long series of changes, software first; the core, the
                   language as defined here, names no domain, a domain's notions, software's among
-                  them, coming in a framework, as [model.profile.framework rules] has it
+                  them, coming in a framework, as [workflow.profile.framework rules] has it
 
   writers         agents, under people's supervision or on their own; people may write a source, but
                   are not expected to
@@ -35,9 +38,9 @@ What the language is, for whoever reads or writes a [package] in it, agent or pe
   goal            a flat cost of change with the least reading: a change of a given size costs the
                   same however many came before it, over a whole workflow and every artifact it
                   maintains or generates, while people read only what a sound change needs
-  paradigm        a programming language one level up, natural to engineers and architects: its unit
-                  the [module], and every other [paradigm] a style a framework declares over
-                  [module]s, among its [model.profile.framework rules]
+  paradigm        a programming language one level up, natural to engineers and architects: its
+                  [semantics.design.unit] the [module], and every other [paradigm] a style a
+                  framework declares over [module]s, among its [workflow.profile.framework rules]
   character       simple, as elegant C is rather than convoluted C++, and grown from practice rather
                   than theory
 

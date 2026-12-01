@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import re
 import sys
 import subprocess
 import tempfile
@@ -17,7 +18,11 @@ from quollcheck import (  # noqa: E402
     Decision,
     FileRecord,
     Finding,
+    ProviderOperation,
+    _SemanticChecker,
     content_hash,
+    check_package,
+    check_workspace,
     decision_lifetime_findings,
     extract_refs,
     hash_directory,
@@ -25,6 +30,7 @@ from quollcheck import (  # noqa: E402
     parse_locator,
     parse_selector,
     structured_findings,
+    semantic_findings,
     validate_structured,
 )
 
@@ -48,6 +54,13 @@ class PackageFixtures:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def with_kind(self, text: str) -> str:
+        if re.search(r"(?m)^kind\s*=", text) is not None:
+            return text
+        if text.startswith("+++\n"):
+            return text.replace("+++\n", '+++\nkind = "consumer"\n', 1)
+        return '+++\nkind = "consumer"\n+++\n' + text
+
     def current(
         self,
         *,
@@ -58,12 +71,12 @@ class PackageFixtures:
         dependency_text = ", ".join(repr(item).replace("'", '"') for item in (dependencies or []))
         self.write(
             "package.quoll.toml",
-            f'id = "{PID}"\nedition = "0.6.0"\ndescription = "Demo."\n'
+            f'id = "{PID}"\nedition = "0.7.0"\ndescription = "Demo."\n'
             f"dependencies = [{dependency_text}]\n",
         )
         self.write("modules.quoll.toml", modules)
         self.write("package.lock.quoll.toml", lock)
-        self.write("mod/mod.h.md", "A module.\n")
+        self.write("mod/mod.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nA module.\n')
 
 
 class PackageCase(PackageFixtures, unittest.TestCase):
@@ -139,7 +152,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
                         "package.lock.quoll.toml",
                     ):
                         text = "id = [" if other == filename else (
-                            'id = "pkg:quoll/example.com/x"\nedition = "0.6.0"\n'
+                            'id = "pkg:quoll/example.com/x"\nedition = "0.7.0"\n'
                             'description = "x"\ndependencies = []\n'
                             if other == "package.quoll.toml"
                             else "modules = []\n" if other == "modules.quoll.toml" else "dependencies = []\n"
@@ -167,7 +180,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
         self.assertIn("manifest.edition", early_rules)
         self.write(
             "package.quoll.toml",
-            f'id = "{PID}"\nedition = "0.6.0"\ndescription = "Demo"\ndependencies = []\n',
+            f'id = "{PID}"\nedition = "0.7.0"\ndescription = "Demo"\ndependencies = []\n',
         )
         rules = {finding.rule for finding in load_package(self.root).findings}
         self.assertIn("modules.path", rules)
@@ -236,6 +249,38 @@ class PackageCase(PackageFixtures, unittest.TestCase):
         self.assertEqual("D2", decisions[0].successor)
         self.assertTrue(decisions[1].active)
         self.assertIsNone(decisions[1].successor)
+
+    def test_public_header_kind_implements_and_pair_parsing(self) -> None:
+        self.current()
+        self.write(
+            "mod/mod.h.md",
+            "+++\nkind = \"consumer\"\nimplements = [\"api\"]\n+++\n"
+            "## Structure\n```\n  local    meaning\n  impl [api]:\n    run    [local]\n```\n",
+        )
+        package = load_package(self.root)
+        self.assertEqual([], [str(finding) for finding in package.findings])
+        header = package.module_map["mod"].header
+        self.assertEqual("consumer", header.front["kind"])
+        self.assertEqual(["api"], header.front["implements"])
+        self.assertEqual(["local", "run"], [item.name for item in header.items])
+        self.assertIsNone(header.items[0].impl)
+        self.assertEqual("api", header.items[1].impl)
+        self.assertEqual("[local]", header.items[1].statements)
+
+    def test_kind_and_header_implements_front_validation(self) -> None:
+        cases = (
+            ("mod/mod.h.md", '+++\nkind = "abstract"\n+++\nModule.\n', "front.type"),
+            ("mod/mod.private.h.md", '+++\nimplements = ["api"]\n+++\nPrivate.\n', "front.keys"),
+            ("mod/mod.body.md", '+++\nkind = "consumer"\n+++\nBody.\n', "front.keys"),
+            ("mod/mod.decisions.md", '+++\nkind = "consumer"\n+++\n', "front.keys"),
+        )
+        for relative, text, rule in cases:
+            with self.subTest(relative=relative):
+                self.current()
+                self.write(relative, text)
+                package = load_package(self.root)
+                self.assertIn(rule, {finding.rule for finding in package.findings})
+                (self.root / relative).unlink()
 
     def test_titleless_pointer_stub_preserves_id_and_successor(self) -> None:
         self.current()
@@ -365,6 +410,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
         self.assertEqual([("outside", 5)], extract_refs(text, with_lines=True))
 
     def test_block_command_checks_structure_and_longer_fences(self) -> None:
+        self.current()
         self.write(
             "broken.h.md",
             "## Structure\n~~~quoll\n  broken statement\n  wide    " + "x" * 100 + "\n~~~\n",
@@ -393,6 +439,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
         self.assertIn("problems: 0", result.stdout)
 
     def test_block_command_uses_only_plain_atx_view_boundaries(self) -> None:
+        self.current()
         script = TEST_DIR.parent / "scripts" / "check_blocks.py"
         invalid = (
             "Structure\n--------",
@@ -446,6 +493,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
                 self.assertIn("problems: 0" if closed else "problems: 1", result.stdout)
 
     def test_block_command_ignores_width_and_fillable_lines(self) -> None:
+        self.current()
         first = "  workspace    " + "x" * 40
         continuation = "               " + "y" * (100 - len(first) - 1)
         wide_first = "  release    " + "x" * 80
@@ -501,69 +549,964 @@ class PackageCase(PackageFixtures, unittest.TestCase):
 
     def test_every_current_language_pointer_stub_chain(self) -> None:
         repository = TEST_DIR.parents[3]
-        package = load_package(repository / "language")
         workspace = load_package(repository)
-        workspace_source = next(
-            source for source in workspace.files if source.kind == "workspace decisions"
-        )
-        workspace_decisions = {
-            decision.id: decision for decision in workspace_source.decisions
+        members = {package.name: package for package in workspace.workspace_members}
+        language = members["language"]
+        canonical = members["canonical"]
+        retired_language_paths = {
+            "layout/layout.decisions.md",
+            "grammar/grammar.decisions.md",
+            "model/model.decisions.md",
+            "source/source.decisions.md",
         }
+        self.assertTrue(
+            retired_language_paths.isdisjoint(source.path for source in language.files)
+        )
         expected = {
-            "language.decisions.md": {
+            ("language", "language.decisions.md"): {
+                "QUOLL-5": "QUOLL-13",
+                "QUOLL-6": "QUOLL-13",
                 "QUOLL-7": "QUOLL-12",
                 "QUOLL-8": "WS-3",
                 "QUOLL-9": "QUOLL-12",
+                "QUOLL-13": "QUOLL-14",
             },
-            "layout/layout.decisions.md": {"LAYOUT-2": "LAYOUT-18", "LAYOUT-11": "LAYOUT-19"},
-            "grammar/grammar.decisions.md": {
-                "GRAM-1": "GRAM-30",
-                "GRAM-6": "GRAM-31",
-                "GRAM-9": "GRAM-32",
-                "GRAM-12": "GRAM-33",
-                "GRAM-25": "GRAM-37",
-                "GRAM-37": "GRAM-38",
+            ("language", "semantics/semantics.decisions.md"): {
+                "MODEL-3": "MODEL-44",
+                "MODEL-7": "MODEL-65",
+                "MODEL-20": "MODEL-64",
+                "MODEL-28": "QUOLL-13",
+                "MODEL-35": "QUOLL-13",
+                "MODEL-44": "MODEL-69",
             },
-            "model/model.decisions.md": {
-                "MODEL-20": "MODEL-27",
-                "MODEL-44": "MODEL-45",
-            },
-            "source/source.decisions.md": {
-                "SOURCE-4": "SOURCE-14",
-                "SOURCE-5": "SOURCE-15",
-                "SOURCE-7": "SOURCE-16",
+            ("language", "workflow/workflow.decisions.md"): {"MODEL-9": "MODEL-77"},
+            ("language", "principles/principles.decisions.md"): {"PRINC-17": "PRINC-21"},
+            ("canonical", "canonical.decisions.md"): {
+                "SOURCE-4": "SOURCE-36",
+                "SOURCE-5": "SOURCE-37",
+                "SOURCE-6": "SOURCE-19",
+                "SOURCE-7": "SOURCE-38",
                 "SOURCE-10": "SOURCE-20",
-                "SOURCE-13": "SOURCE-23",
-                "SOURCE-19": "SOURCE-21",
-                "SOURCE-20": "SOURCE-22",
+                "SOURCE-13": "SOURCE-44",
+                "SOURCE-17": "SOURCE-24",
+                "SOURCE-19": "SOURCE-46",
+                "SOURCE-20": "SOURCE-41",
+                "SOURCE-41": "SOURCE-49",
+            },
+            ("canonical", "layout/layout.decisions.md"): {
+                "LAYOUT-2": "LAYOUT-22",
+                "LAYOUT-11": "LAYOUT-30",
+            },
+            ("canonical", "grammar/grammar.decisions.md"): {
+                "GRAM-1": "GRAM-39",
+                "GRAM-6": "GRAM-44",
+                "GRAM-9": "GRAM-47",
+                "GRAM-12": "GRAM-49",
+                "GRAM-25": "GRAM-37",
+                "GRAM-37": "GRAM-58",
             },
         }
-        sources = {source.path: source for source in package.files if source.path in expected}
-        self.assertEqual(set(expected), set(sources))
-        for path, chains in expected.items():
-            with self.subTest(path=path):
-                decisions = {decision.id: decision for decision in sources[path].decisions}
+        sources = {
+            (package.name, source.path): source
+            for package in (language, canonical)
+            for source in package.files
+            if source.kind == "decisions"
+        }
+        expected_pointers = {
+            (package, path, old_id)
+            for (package, path), chains in expected.items()
+            for old_id in chains
+        }
+        actual_pointers = {
+            (package, path, decision.id)
+            for (package, path), source in sources.items()
+            for decision in source.decisions
+            if not decision.active
+        }
+        self.assertEqual(expected_pointers, actual_pointers)
+
+        decisions: dict[str, Decision] = {}
+        for source in [*language.files, *canonical.files, *workspace.files]:
+            for decision in source.decisions:
+                self.assertNotIn(decision.id, decisions)
+                decisions[decision.id] = decision
+
+        for (package, path), chains in expected.items():
+            with self.subTest(package=package, path=path):
                 for old_id, successor_id in chains.items():
                     with self.subTest(old_id=old_id, successor_id=successor_id):
                         stub = decisions[old_id]
                         self.assertFalse(stub.active)
+                        self.assertEqual("", stub.title)
                         self.assertEqual(successor_id, stub.successor)
                         self.assertEqual({"superseded by"}, {key.casefold() for key in stub.fields})
                         self.assertEqual(1, len([line for line in stub.text.splitlines() if line.strip()]))
-                        terminal = successor_id
+
+                        terminal = stub
                         seen: set[str] = set()
-                        while terminal in decisions and not decisions[terminal].active:
-                            self.assertNotIn(terminal, seen)
-                            seen.add(terminal)
-                            terminal = decisions[terminal].successor
-                        if terminal in decisions:
-                            self.assertTrue(decisions[terminal].active)
-                        else:
-                            self.assertEqual("QUOLL-8", old_id)
-                            successor = workspace_decisions[terminal]
-                            self.assertTrue(successor.active)
-                            self.assertEqual("QUOLL-8", successor.fields["Formerly"])
+                        while not terminal.active:
+                            self.assertNotIn(terminal.id, seen)
+                            seen.add(terminal.id)
+                            self.assertIsNotNone(terminal.successor)
+                            self.assertIn(terminal.successor, decisions)
+                            terminal = decisions[terminal.successor]
+                        self.assertTrue(terminal.active)
+
+        self.assertTrue(decisions["WS-3"].active)
+        self.assertEqual("QUOLL-8", decisions["WS-3"].fields["Formerly"])
+        for package in (language, canonical):
+            with self.subTest(package=package.name, check="structural decision lifetime"):
+                self.assertEqual([], [str(finding) for finding in decision_lifetime_findings(package)])
+
+
+class ImplementationCase(PackageFixtures, unittest.TestCase):
+    def make(
+        self,
+        header: str,
+        *,
+        body: str | None = None,
+        files: dict[str, str] | None = None,
+        modules: tuple[str, ...] = ("mod",),
+    ) -> tuple[object, _SemanticChecker]:
+        self.current(modules="modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n")
+        self.write("demo.h.md", self.with_kind('+++\nimplementation = "self"\n+++\nRoot.\n'))
+        self.write("mod/mod.h.md", self.with_kind(header))
+        if body is None and (self.root / "mod/mod.body.md").exists():
+            (self.root / "mod/mod.body.md").unlink()
+        if body is not None:
+            self.write("mod/mod.body.md", body)
+        for relative, text in (files or {}).items():
+            self.write(relative, self.with_kind(text) if relative.endswith(".h.md") else text)
+        package = load_package(self.root)
+        checker = _SemanticChecker(package, ())
+        return package, checker
+
+    def test_action_free_self_and_explicit_default_and_named_body(self) -> None:
+        for kind in ('kind = "consumer"\n', ""):
+            with self.subTest(implicit=not kind):
+                package, checker = self.make(f'+++\n{kind}implementation = "self"\n+++\nModule.\n')
+                self.assertEqual([], [str(finding) for finding in package.findings])
+                self.assertEqual([], [str(finding) for finding in checker.run()])
+                interface = checker.model.by_source["mod/mod.h.md"]
+                self.assertEqual({"demo.h.md", "mod/mod.h.md"}, {item.source.path for item in checker.model.self_implemented})
+                self.assertEqual([], checker.model.body_implementations.get(interface, []))
+                self.assertEqual(set(), checker.model.implemented["mod"])
+
+        package, checker = self.make(
+            '+++\nkind = "consumer"\n+++\n## Flow\n```\n  run    action\n```\n',
+            body='+++\nimplements = ["default"]\n+++\nBody.\n',
+        )
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        default = checker.model.by_source["mod/mod.h.md"]
+        self.assertEqual({"demo.h.md"}, {item.source.path for item in checker.model.self_implemented})
+        self.assertEqual([("mod", "default")], [(module.path, reference) for module, reference in checker.model.body_implementations[default]])
+        self.assertEqual({default}, checker.model.implemented["mod"])
+
+        package, checker = self.make(
+            '+++\nimplementation = "self"\n+++\nModule.\n',
+            body='+++\nimplements = ["api"]\n+++\nBody.\n',
+            files={
+                "mod/api.h.md": '+++\nkind = "consumer"\n+++\nNamed contract.\n',
+                "mod/secret.private.h.md": '+++\nimplementation = "self"\n+++\nPrivate contract.\n',
+            },
+        )
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        default = checker.model.by_source["mod/mod.h.md"]
+        named = checker.model.by_source["mod/api.h.md"]
+        self.assertEqual({"demo.h.md", "mod/mod.h.md", "mod/secret.private.h.md"}, {item.source.path for item in checker.model.self_implemented})
+        self.assertEqual([("mod", "api")], [(module.path, reference) for module, reference in checker.model.body_implementations[named]])
+        self.assertNotIn(named, checker.model.self_implemented)
+        self.assertNotIn(default, checker.model.body_implementations)
+
+    def test_missing_kind_is_rejected_and_explicit_controls_pass(self) -> None:
+        for header in (
+            "Module.\n",
+            '## Flow\n```\n  run    action\n```\n',
+        ):
+            with self.subTest(flow=bool(header.startswith("## Flow"))):
+                package, _checker = self.make(
+                    '+++\nkind = "consumer"\n+++\nModule.\n',
+                    body='+++\nimplements = ["default"]\n+++\nBody.\n',
+                )
+                self.write("mod/mod.h.md", header)
+                package = load_package(self.root)
+                checker = _SemanticChecker(package, ())
+                self.assertEqual(
+                    ["mod/mod.h.md: error semantic.interface-kind mod: interface must declare kind = \"consumer\" or \"provider\""],
+                    [str(finding) for finding in checker.run()],
+                )
+                self.assertEqual({checker.model.by_source["mod/mod.h.md"]}, checker.model.implemented["mod"])
+
+        package, checker = self.make('+++\nkind = "provider"\n+++\nProvider.\n')
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+
+        package, checker = self.make('+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n')
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+
+        package, checker = self.make(
+            '+++\nkind = "consumer"\n+++\n## Flow\n```\n  run    action\n```\n',
+            body='+++\nimplements = ["default"]\n+++\nBody.\n',
+        )
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+
+        package, checker = self.make('+++\nkind = "abstract"\n+++\nUnknown.\n')
+        self.assertEqual(
+            ["mod/mod.h.md: error front.type kind: value must be consumer or provider"],
+            [str(finding) for finding in package.findings],
+        )
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+
+    def test_missing_flow_provider_and_wrong_self_fail_exactly(self) -> None:
+        package, checker = self.make("Module.\n")
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: consumer interface has no explicit self or owning-body implementation"],
+            [str(finding) for finding in checker.run()],
+        )
+
+        package, checker = self.make('+++\nkind = "provider"\nimplementation = "self"\n+++\nProvider.\n')
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: a provider interface cannot declare self implementation"],
+            [str(finding) for finding in checker.run()],
+        )
+
+        package, checker = self.make('+++\nimplementation = "self"\n+++\n## Flow\n```\n  run    action\n```\n')
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: a self-implementing consumer interface cannot promise Flow actions"],
+            [str(finding) for finding in checker.run()],
+        )
+
+        package, checker = self.make('+++\nimplementation = "body"\n+++\nModule.\n')
+        self.assertIn(
+            "mod/mod.h.md: error front.type implementation: value must be self",
+            [str(finding) for finding in package.findings],
+        )
+        self.assertIn(
+            "mod/mod.h.md: error semantic.implemented mod: consumer interface has no explicit self or owning-body implementation",
+            [str(finding) for finding in checker.run()],
+        )
+
+    def test_implicit_duplicate_self_body_and_external_backing_fail(self) -> None:
+        package, checker = self.make(
+            '+++\nkind = "consumer"\n+++\nModule.\n',
+            body="Body.\n",
+        )
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: consumer interface has no explicit self or owning-body implementation"],
+            [str(finding) for finding in checker.run()],
+        )
+        self.assertEqual(set(), checker.model.implemented["mod"])
+
+        package, checker = self.make(
+            '+++\nimplementation = "self"\n+++\nModule.\n',
+            body='+++\nimplements = ["default"]\n+++\nBody.\n',
+        )
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: self-implementing consumer interface also has an owning-body implementation"],
+            [str(finding) for finding in checker.run()],
+        )
+
+        package, checker = self.make(
+            "Module.\n",
+            body='+++\nimplements = ["default", "default"]\n+++\nBody.\n',
+        )
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: consumer interface has duplicate owning-body implementations"],
+            [str(finding) for finding in checker.run()],
+        )
+        default = checker.model.by_source["mod/mod.h.md"]
+        self.assertEqual(2, len(checker.model.body_implementations[default]))
+
+        package, checker = self.make(
+            '+++\nimplementation = "self"\n+++\nModule.\n',
+            files={
+                "mod/api.h.md": '+++\nimplementation = "self"\n+++\nNamed consumer.\n',
+                "consumer/consumer.h.md": '+++\nimplementation = "self"\n+++\nConsumer.\n',
+                "consumer/consumer.body.md": '+++\nimplements = ["mod.api"]\n+++\nBody.\n',
+            },
+            modules=("mod", "consumer"),
+        )
+        self.assertEqual(
+            ["consumer/consumer.body.md: error semantic.implementable mod.api: an external module cannot implement a consumer interface"],
+            [str(finding) for finding in checker.run()],
+        )
+        named = checker.model.by_source["mod/api.h.md"]
+        self.assertNotIn(named, checker.model.body_implementations)
+
+        package, checker = self.make(
+            '+++\nimplementation = "self"\n+++\nModule.\n',
+            files={
+                "mod/api.h.md": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nExplicit consumer.\n',
+                "consumer/consumer.h.md": '+++\nimplementation = "self"\n+++\nConsumer.\n',
+                "consumer/consumer.body.md": '+++\nimplements = ["mod.api"]\n+++\nBody.\n',
+            },
+            modules=("mod", "consumer"),
+        )
+        self.assertEqual(
+            ["consumer/consumer.body.md: error semantic.implementable mod.api: an external module cannot implement a consumer interface"],
+            [str(finding) for finding in checker.run()],
+        )
+
+    def test_inherited_flow_action_also_excludes_self(self) -> None:
+        package, checker = self.make(
+            '+++\nimplementation = "self"\nincludes = ["api"]\n+++\nModule.\n',
+            body='+++\nimplements = ["api"]\n+++\nBody.\n',
+            files={"mod/api.h.md": "## Flow\n```\n  run    action\n```\n"},
+        )
+        self.assertEqual(
+            ["mod/mod.h.md: error semantic.implemented mod: a self-implementing consumer interface cannot promise Flow actions"],
+            [str(finding) for finding in checker.run()],
+        )
+        named = checker.model.by_source["mod/api.h.md"]
+        self.assertEqual([("mod", "api")], [(module.path, reference) for module, reference in checker.model.body_implementations[named]])
+
+    def provider_dependency(self, name: str, pid: str | None = None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        package_id = pid or f"pkg:quoll/example.com/{name}"
+        files = {
+            "package.quoll.toml": f'id = "{package_id}"\nedition = "0.7.0"\ndescription = "Dependency."\ndependencies = []\n',
+            "modules.quoll.toml": "modules = []\n",
+            "package.lock.quoll.toml": "dependencies = []\n",
+            f"{name}.h.md": self.with_kind('+++\nimplementation = "self"\n[exposes]\napi = "api"\n+++\nRoot.\n'),
+            "api.h.md": '+++\nkind = "provider"\n+++\nProvider.\n',
+        }
+        for relative, text in files.items():
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return load_package(root)
+
+    def declare_dependencies(self, dependencies: list[object]) -> None:
+        selectors = ", ".join(f'"{dependency.id}@v1.0.0"' for dependency in dependencies)
+        path = self.root / "package.quoll.toml"
+        path.write_text(path.read_text().replace("dependencies = []", f"dependencies = [{selectors}]"), encoding="utf-8")
+
+    def test_unknown_provider_reference_fails_exactly(self) -> None:
+        package, checker = self.provider_package()
+        package.provider_operations = [ProviderOperation("missing", "reference")]
+        self.assertEqual(
+            ["missing: error semantic.provider-reference missing: provider contract reference must resolve to exactly one provider interface; no target bears this name"],
+            [str(finding) for finding in checker.run()],
+        )
+        self.assertEqual({}, checker.provider_backing)
+
+    def test_consumer_and_malformed_provider_references_fail_exactly(self) -> None:
+        package, checker = self.provider_package()
+        package.provider_operations = [ProviderOperation("mod.consumer", "reference")]
+        self.assertEqual(
+            ["mod.consumer: error semantic.provider-reference mod.consumer: provider contract reference must resolve to exactly one provider interface"],
+            [str(finding) for finding in checker.run()],
+        )
+
+        package, checker = self.provider_package()
+        package.provider_operations = [ProviderOperation("mod..api", "reference")]
+        self.assertEqual(
+            ["mod..api: error semantic.provider-reference mod..api: provider contract reference must resolve to exactly one provider interface; reference has an empty name segment"],
+            [str(finding) for finding in checker.run()],
+        )
+
+    def test_provider_reference_without_root_context_fails_closed(self) -> None:
+        self.current()
+        self.write("demo.body.md", "Root body.\n")
+        self.write("mod/mod.h.md", '+++\nkind = "provider"\n+++\nProvider.\n')
+        package = load_package(self.root)
+        package.provider_operations = [ProviderOperation("mod.default", "reference")]
+        checker = _SemanticChecker(package, ())
+        findings = checker.run()
+        self.assertIn(
+            "mod.default: error semantic.provider-reference mod.default: provider contract reference has no root resolution context",
+            [str(finding) for finding in findings],
+        )
+        self.assertEqual({}, checker.provider_backing)
+
+    def test_ambiguous_provider_reference_fails_exactly(self) -> None:
+        first = self.provider_dependency("shared", "pkg:quoll/one.example/shared")
+        second = self.provider_dependency("shared", "pkg:quoll/two.example/shared")
+        package, _checker = self.provider_package()
+        self.declare_dependencies([first, second])
+        package = load_package(self.root)
+        package.provider_operations = [ProviderOperation("shared.api", "reference")]
+        checker = _SemanticChecker(package, (first, second))
+        self.assertEqual(
+            ["shared.api: error semantic.provider-reference shared.api: provider contract reference must resolve to exactly one provider interface; name identifies multiple targets at one precedence"],
+            [str(finding) for finding in checker.run()],
+        )
+        self.assertEqual({}, checker.provider_backing)
+
+    def test_dependency_alias_and_cross_package_provider_references_are_valid(self) -> None:
+        external = self.provider_dependency("external")
+        package, _checker = self.provider_package()
+        self.declare_dependencies([external])
+        self.write(
+            "demo.h.md",
+            self.with_kind(f'+++\nimplementation = "self"\n[aliases]\next = "{external.id}@v1.0.0"\n+++\nRoot.\n'),
+        )
+        package = load_package(self.root)
+        operations = [
+            ProviderOperation("ext.api", "reference"),
+            ProviderOperation("external.api", "reference"),
+        ]
+        package.provider_operations = operations
+        checker = _SemanticChecker(package, (external,))
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        self.assertEqual({}, checker.provider_backing)
+        root = package.module_map[""]
+        resolver = checker.resolver_for(root.header, root)
+        for operation in operations:
+            resolution = resolver.resolve(operation.interface, relation=True)
+            self.assertEqual("ok", resolution.status)
+            self.assertEqual(1, len(resolution.targets))
+            self.assertEqual("api.h.md", resolution.targets[0].source.path)
+            self.assertEqual(external.id, resolution.targets[0].package.id)
+            self.assertEqual("provider", resolution.targets[0].interface.kind)
+
+    def provider_package(self) -> tuple[object, _SemanticChecker]:
+        return self.make(
+            '+++\nimplementation = "self"\nimplements = ["api"]\n+++\nModule.\n',
+            files={
+                "mod/api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n',
+                "mod/other.h.md": '+++\nkind = "provider"\n+++\nOther.\n',
+                "mod/consumer.h.md": '+++\nimplementation = "self"\nimplements = ["other"]\n+++\nOther consumer.\n',
+            },
+        )
+
+    def test_provider_reference_needs_no_selection_and_operation_backing_is_exact(self) -> None:
+        package, checker = self.provider_package()
+        reference = ProviderOperation("mod.api", "reference")
+        package.provider_operations = [reference]
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        self.assertEqual({}, checker.provider_backing)
+
+        package, checker = self.provider_package()
+        operation = ProviderOperation("mod.api", "occurrence discovery")
+        package.provider_operations = [operation]
+        self.assertEqual(
+            ["mod.api: error semantic.provider-backed occurrence discovery: operational use requires a selected implementation supplying this provider capability"],
+            [str(finding) for finding in checker.run()],
+        )
+        self.assertEqual({}, checker.provider_backing)
+
+        package, checker = self.provider_package()
+        package.provider_operations = [operation]
+        package.provider_selections = {"mod.api": "mod.consumer"}
+        self.assertEqual(
+            ["mod.api: error semantic.provider-backed occurrence discovery: selected implementation does not supply the operation's provider capability"],
+            [str(finding) for finding in checker.run()],
+        )
+        self.assertEqual({}, checker.provider_backing)
+
+        package, checker = self.provider_package()
+        operations = [
+            ProviderOperation("mod.api", capability)
+            for capability in ("occurrence discovery", "target resolution", "structural mapping", "publication mapping", "another supplied capability")
+        ]
+        package.provider_operations = operations
+        package.provider_selections = {"mod.api": "mod.default"}
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        self.assertEqual(set(operations), set(checker.provider_backing))
+        self.assertEqual({"mod/mod.h.md"}, {target.source.path for target in checker.provider_backing.values()})
+
+    def test_owning_module_can_supply_selected_provider_capability(self) -> None:
+        package, checker = self.make(
+            '+++\nkind = "consumer"\n+++\nModule.\n',
+            body='+++\nimplements = ["default", "api"]\n+++\nBody.\n',
+            files={"mod/api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n'},
+        )
+        operation = ProviderOperation("mod.api", "target resolution")
+        package.provider_operations = [operation]
+        package.provider_selections = {"mod.api": "mod"}
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        backed = checker.provider_backing[operation]
+        self.assertEqual("module", backed.kind)
+        self.assertEqual("mod", backed.module.path)
+
+
+class GraphTraversalCase(PackageFixtures, unittest.TestCase):
+    def package(self, modules: tuple[str, ...] = ()) -> None:
+        self.current(modules="modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n")
+        (self.root / "mod/mod.h.md").unlink()
+        self.write("demo.h.md", self.with_kind('+++\nimplementation = "self"\n+++\nRoot.\n'))
+
+    def test_deep_exposure_chain_and_default_self_exposure_are_complete(self) -> None:
+        depth = sys.getrecursionlimit() + 50
+        self.package()
+        declarations = [
+            "+++",
+            'implementation = "self"',
+            "[exposes]",
+            'default = "default"',
+            *(f'a{index} = "demo.a{index + 1}"' for index in range(depth - 1)),
+            f'a{depth - 1} = "default"',
+            "+++",
+            "Root.",
+        ]
+        self.write("demo.h.md", self.with_kind("\n".join(declarations) + "\n"))
+        package = load_package(self.root)
+        checker = _SemanticChecker(package, ())
+        self.assertEqual([], [str(finding) for finding in package.findings])
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        self.assertEqual(depth + 1, len(checker.model.exposures))
+        self.assertEqual({"ok"}, {exposure.resolution.status for exposure in checker.model.exposures})
+        self.assertEqual({"demo.h.md"}, {exposure.target.source.path for exposure in checker.model.exposures})
+        self.assertEqual(("demo.h.md",), checker.public_reading.paths)
+
+    def test_multi_node_exposure_cycle_has_exact_members(self) -> None:
+        self.package()
+        self.write(
+            "demo.h.md",
+            self.with_kind('+++\nimplementation = "self"\n[exposes]\ndefault = "default"\na = "demo.b"\nb = "demo.c"\nc = "demo.a"\n+++\nRoot.\n'),
+        )
+        package = load_package(self.root)
+        checker = _SemanticChecker(package, ())
+        findings = checker.run()
+        self.assertEqual(
+            [
+                ("semantic.exposure-cycle", name, "exposure declarations form a cycle")
+                for name in ("a", "b", "c")
+            ],
+            [(finding.rule, finding.subject, finding.detail) for finding in findings],
+        )
+        default = next(exposure for exposure in checker.model.exposures if exposure.name == "default")
+        self.assertEqual("ok", default.resolution.status)
+
+    def test_deep_alias_chain_diamond_and_repeated_references_resolve_identically(self) -> None:
+        depth = sys.getrecursionlimit() + 50
+        self.package()
+        aliases = [f'a{index} = "a{index + 1}"' for index in range(depth - 1)]
+        aliases.extend([
+            f'a{depth - 1} = "shared"',
+            'shared = "api"',
+            'left = "shared"',
+            'right = "shared"',
+            'left_again = "shared"',
+            'right_again = "shared"',
+        ])
+        self.write(
+            "demo.h.md",
+            self.with_kind('+++\nimplementation = "self"\n[aliases]\n' + "\n".join(aliases) + '\n+++\nResolve [a0], [left], [right], [left], and [left_again].\n'),
+        )
+        self.write("api.h.md", self.with_kind('+++\nimplementation = "self"\n+++\nTarget.\n'))
+        package = load_package(self.root)
+        checker = _SemanticChecker(package, ())
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        root = package.module_map[""]
+        source = next(source for source in root.files if source.path == "demo.h.md")
+        resolver = checker.resolver_for(source, root)
+        resolutions = {name: resolver.resolve(name) for name in ("a0", "left", "right", "left_again", "right_again")}
+        self.assertEqual({"ok"}, {resolution.status for resolution in resolutions.values()})
+        identities = {
+            checker._target_key(resolution.targets[0])
+            for resolution in resolutions.values()
+        }
+        self.assertEqual(1, len(identities))
+        for resolution in resolutions.values():
+            self.assertEqual(1, len(resolution.targets))
+            self.assertEqual("api", resolution.targets[0].name)
+            self.assertEqual("api.h.md", resolution.targets[0].source.path)
+            self.assertEqual("interface", resolution.targets[0].kind)
+        left_sites = [resolution for site, resolution in checker.resolved_sites if site.reference == "left"]
+        self.assertEqual(2, len(left_sites))
+        self.assertEqual(1, len({checker._target_key(resolution.targets[0]) for resolution in left_sites}))
+
+    def test_deep_included_items_are_direct_inherited_and_transitive_without_recursion(self) -> None:
+        depth = sys.getrecursionlimit() + 25
+        modules = tuple(f"m{index}" for index in range(depth))
+        self.package(modules)
+        self.write("demo.h.md", self.with_kind(f'+++\nimplementation = "self"\n+++\nLeaf [m{depth - 1}.leaf].\n'))
+        for index, module in enumerate(modules):
+            includes = self.with_kind(f'+++\nimplementation = "self"\nincludes = ["m{index - 1}.default"]\n+++\n' if index else '+++\nimplementation = "self"\n+++\n')
+            item = "leaf" if index == 0 else f"item{index}"
+            self.write(f"{module}/{module}.h.md", includes + f'## Structure\n```\n  {item}    contract\n```\n')
+        package = load_package(self.root)
+        checker = _SemanticChecker(package, ())
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        last = checker.model.by_source[f"m{depth - 1}/m{depth - 1}.h.md"]
+        items = checker.model.interface_items(last)
+        self.assertEqual(depth, len(items))
+        self.assertEqual({"leaf", *(f"item{index}" for index in range(1, depth))}, {item.name for item in items})
+        middle = checker.model.by_source[f"m{depth // 2}/m{depth // 2}.h.md"]
+        self.assertEqual(depth // 2 + 1, len(checker.model.interface_items(middle)))
+
+
+    def test_deep_definition_chain_resolves_without_recursive_scc(self) -> None:
+        depth = sys.getrecursionlimit() + 25
+        self.package()
+        items = ["  item0    terminal"]
+        items.extend(f"  item{index}    [item{index - 1}]" for index in range(1, depth))
+        self.write(
+            "demo.h.md",
+            self.with_kind('+++\nimplementation = "self"\n+++\n## Structure\n```\n' + "\n".join(reversed(items)) + "\n```\n"),
+        )
+        package = load_package(self.root)
+        checker = _SemanticChecker(package, ())
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        definition_sites = [resolution for site, resolution in checker.resolved_sites if site.in_item]
+        self.assertEqual(depth - 1, len(definition_sites))
+        self.assertEqual({"ok"}, {resolution.status for resolution in definition_sites})
+        self.assertEqual({"demo.h.md"}, {resolution.targets[0].source.path for resolution in definition_sites})
+        source = package.module_map[""].header
+        actual_edges = {}
+        for site, resolution in checker.resolved_sites:
+            if not site.in_item:
+                continue
+            origin = next(item for item in source.items if item.line <= site.line <= item.end_line)
+            self.assertEqual(1, len(resolution.targets))
+            target = resolution.targets[0]
+            actual_edges[origin.name] = (site.reference, target.item.name, target.source.path)
+        expected_edges = {
+            f"item{index}": (f"item{index - 1}", f"item{index - 1}", "demo.h.md")
+            for index in range(1, depth)
+        }
+        self.assertEqual(expected_edges, actual_edges)
+
+    def test_deep_successor_chain_terminates_without_recursive_scc(self) -> None:
+        depth = sys.getrecursionlimit() + 25
+        self.package(("mod",))
+        self.write("mod/mod.h.md", self.with_kind('+++\nimplementation = "self"\n+++\nModule.\n'))
+        entries = [
+            f"**D-{index}.** *Superseded by* D-{index + 1}"
+            for index in range(depth - 1)
+        ]
+        entries.append(f"**D-{depth - 1}. Current**")
+        self.write("mod/mod.decisions.md", "\n\n".join(entries) + "\n")
+        package = load_package(self.root)
         self.assertEqual([], [str(finding) for finding in decision_lifetime_findings(package)])
+        decisions = package.module_map["mod"].decisions.decisions
+        self.assertEqual(depth, len(decisions))
+        self.assertEqual(depth - 1, sum(not decision.active for decision in decisions))
+        self.assertTrue(decisions[-1].active)
+
+
+class CrossPackageGraphCase(PackageFixtures, unittest.TestCase):
+    def assert_parsed_chain(self, depth: int) -> None:
+        packages = []
+        for index in range(depth):
+            name = f"p{index}"
+            package_id = f"pkg:quoll/example.com/{name}"
+            root = self.root / name
+            next_selector = f"pkg:quoll/example.com/p{index + 1}@v1.0.0"
+            dependency_text = f'"{next_selector}"' if index + 1 < depth else ""
+            target = f"p{index + 1}.api" if index + 1 < depth else "default"
+            direct = "terminal" if index + 1 == depth else f"direct{index}"
+            files = {
+                "package.quoll.toml": (
+                    f'id = "{package_id}"\nedition = "0.7.0"\ndescription = "Chain package."\n'
+                    f'dependencies = [{dependency_text}]\n'
+                ),
+                "modules.quoll.toml": "modules = []\n",
+                "package.lock.quoll.toml": "dependencies = []\n",
+                f"{name}.h.md": self.with_kind('+++\nimplementation = "self"\nincludes = ["base"]\n[exposes]\n' + f'api = "{target}"\n' + '+++\n## Structure\n```\n' + f'  {direct}    direct contract\n' + '```\n'),
+                "base.h.md": self.with_kind(f'+++\nimplementation = "self"\n+++\n## Structure\n```\n  inherited{index}    inherited contract\n```\n'),
+            }
+            for relative, text in files.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            packages.append(load_package(root))
+
+        checker = _SemanticChecker(packages[0], packages[1:])
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        reading = checker.public_reading
+        expected_identities = {
+            f"{package.id}:source:{package.name}.h.md"
+            for package in packages
+        }
+        expected_identities.add(f"{packages[-1].id}:source:base.h.md")
+        self.assertEqual(expected_identities, set(reading.identities))
+        self.assertEqual(depth + 1, len(reading.units))
+        self.assertEqual((packages[0].dependencies[0].raw,), reading.dependencies)
+        for unit in reading.units:
+            if unit.path == "base.h.md":
+                self.assertEqual((), unit.exposures)
+            else:
+                self.assertEqual(("api",), unit.exposures)
+
+        terminal_package = packages[-1]
+        terminal_identity = f"{terminal_package.id}:source:{terminal_package.name}.h.md"
+        terminal_unit = next(unit for unit in reading.units if unit.identity == terminal_identity)
+        self.assertIn("terminal    direct contract", terminal_unit.text)
+        self.assertIn(f"inherited{depth - 1}    inherited contract", next(unit.text for unit in reading.units if unit.identity == f"{terminal_package.id}:source:base.h.md"))
+
+        for index in (0, depth // 2, depth - 1):
+            model = checker.models[id(packages[index])]
+            default = model.default_interface(packages[index].module_map[""])
+            direct = "terminal" if index == depth - 1 else f"direct{index}"
+            self.assertEqual({direct, f"inherited{index}"}, {item.name for item in model.interface_items(default)})
+
+        for package in packages:
+            model = checker.models[id(package)]
+            exposure = model.exposures[0]
+            self.assertEqual("api", exposure.name)
+            self.assertIs(terminal_package, exposure.target.package)
+            self.assertEqual(f"{terminal_package.name}.h.md", exposure.target.source.path)
+        terminal_root = terminal_package.module_map[""]
+        terminal_checker = _SemanticChecker(terminal_package, ())
+        self.assertEqual([], [str(finding) for finding in terminal_checker.run()])
+        terminal_resolution = terminal_checker.resolver_for(terminal_root.header, terminal_root).resolve("terminal")
+        self.assertEqual("ok", terminal_resolution.status)
+        self.assertEqual("terminal", terminal_resolution.targets[0].name)
+        self.assertEqual(terminal_identity, f"{terminal_package.id}:source:{terminal_resolution.targets[0].source.path}")
+
+    def test_same_name_alias_diamond_preserves_exact_public_unit_branches(self) -> None:
+        variants = (
+            ("forward", False, False, False),
+            ("reversed", True, False, False),
+            ("deep-tail", False, True, False),
+            ("cycle", False, True, True),
+        )
+        for label, reversed_order, deep_tail, cycle in variants:
+            with self.subTest(label=label):
+                case_root = self.root / label
+                root = case_root / "demo"
+
+                def write(package_root: Path, relative: str, text: str) -> None:
+                    path = package_root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(self.with_kind(text) if relative.endswith(".h.md") else text, encoding="utf-8")
+
+                def control(package_root: Path, package_id: str, dependencies: list[str]) -> None:
+                    write(package_root, "package.quoll.toml", f'id = "{package_id}"\nedition = "0.7.0"\ndescription = "Alias graph."\ndependencies = [{", ".join(f'"{item}"' for item in dependencies)}]\n')
+                    write(package_root, "modules.quoll.toml", "modules = []\n")
+                    write(package_root, "package.lock.quoll.toml", "dependencies = []\n")
+
+                one_id = "pkg:quoll/one.example/shared"
+                two_id = "pkg:quoll/two.example/shared"
+                terminal_id = "pkg:quoll/example.com/terminal"
+                tail_id = "pkg:quoll/example.com/tail"
+                dependencies = [f"{one_id}@v1.0.0", f"{two_id}@v1.0.0"]
+                if reversed_order:
+                    dependencies.reverse()
+                control(root, "pkg:quoll/example.com/demo", dependencies)
+                aliases = [
+                    f'left = "{one_id}@v1.0.0"',
+                    f'right = "{two_id}@v1.0.0"',
+                    f'left_again = "{one_id}@v1.0.0"',
+                ]
+                exposures = ['leftapi = "left.api"', 'rightapi = "right.api"', 'leftagain = "left_again.api"']
+                if reversed_order:
+                    aliases.reverse()
+                    exposures.reverse()
+                write(
+                    root,
+                    "demo.h.md",
+                    '+++\nimplementation = "self"\n[aliases]\n' + "\n".join(aliases) + '\n[exposes]\n' + "\n".join(exposures) + '\n+++\n## Structure\n```\n  root    root contract\n```\n',
+                )
+                shared = []
+                for package_id in (one_id, two_id):
+                    package_root = case_root / ("one" if package_id == one_id else "two")
+                    target = "tail.api" if deep_tail else "terminal.api"
+                    control(package_root, package_id, [f"{'pkg:quoll/example.com/tail' if deep_tail else terminal_id}@v1.0.0"])
+                    write(package_root, "shared.h.md", f'+++\nimplementation = "self"\n[exposes]\napi = "{target}"\n+++\n## Structure\n```\n  shared    shared contract\n```\n')
+                    shared.append(load_package(package_root))
+
+                tail = None
+                if deep_tail:
+                    tail_root = case_root / "tail"
+                    control(tail_root, tail_id, [f"{terminal_id}@v1.0.0"])
+                    loop = ""
+                    write(tail_root, "tail.h.md", f'+++\nimplementation = "self"\n[exposes]\napi = "terminal.api"\n{loop}+++\n## Structure\n```\n  tail    tail contract\n```\n')
+                    tail = load_package(tail_root)
+
+                terminal_root = case_root / "terminal"
+                control(terminal_root, terminal_id, [])
+                loop = 'loop_a = "terminal.loop_b"\nloop_b = "terminal.loop_a"\n' if cycle else ""
+                write(terminal_root, "terminal.h.md", f'+++\nimplementation = "self"\n[exposes]\napi = "default"\n{loop}+++\n## Structure\n```\n  terminal    terminal contract\n```\n')
+                terminal = load_package(terminal_root)
+                demo = load_package(root)
+                supplied = (*shared, *([tail] if tail is not None else []), terminal)
+                checker = _SemanticChecker(demo, supplied)
+                root_findings = checker.run()
+                findings = semantic_findings(demo, supplied) if cycle else root_findings
+                if cycle:
+                    self.assertEqual(
+                        [
+                            ("semantic.exposure-cycle", "terminal.h.md", "loop_a", "exposure declarations form a cycle"),
+                            ("semantic.exposure-cycle", "terminal.h.md", "loop_b", "exposure declarations form a cycle"),
+                        ],
+                        [(finding.rule, finding.path, finding.subject, finding.detail) for finding in findings],
+                    )
+                else:
+                    self.assertEqual([], [str(finding) for finding in findings])
+                reading = checker.public_reading
+                expected = {
+                    "pkg:quoll/example.com/demo:source:demo.h.md",
+                    f"{one_id}:source:shared.h.md",
+                    f"{two_id}:source:shared.h.md",
+                    f"{terminal_id}:source:terminal.h.md",
+                }
+                if deep_tail:
+                    expected.add(f"{tail_id}:source:tail.h.md")
+                self.assertEqual(expected, set(reading.identities))
+                self.assertEqual(tuple(sorted(dependencies)), reading.dependencies)
+                root_unit = next(unit for unit in reading.units if unit.identity == "pkg:quoll/example.com/demo:source:demo.h.md")
+                self.assertEqual(("leftagain", "leftapi", "rightapi"), root_unit.exposures)
+                for package_id in (one_id, two_id):
+                    unit = next(unit for unit in reading.units if unit.identity == f"{package_id}:source:shared.h.md")
+                    self.assertIn("shared    shared contract", unit.text)
+                    self.assertEqual(("api",), unit.exposures)
+
+                resolver = checker.resolver_for(demo.module_map[""].header, demo.module_map[""])
+                left = resolver.resolve("left.api")
+                right = resolver.resolve("right.api")
+                self.assertEqual("ok", left.status)
+                self.assertEqual("ok", right.status)
+                self.assertEqual(checker._target_key(left.targets[0]), checker._target_key(right.targets[0]))
+                self.assertEqual(terminal_id, left.targets[0].package.id)
+                self.assertEqual("terminal.h.md", left.targets[0].source.path)
+
+    def test_1005_parsed_package_public_reading_has_exact_terminal_and_items(self) -> None:
+        self.assert_parsed_chain(max(1005, sys.getrecursionlimit() + 5))
+
+
+class RealOverlayProviderCase(unittest.TestCase):
+    def test_current_providers_and_canonical_realization_backing(self) -> None:
+        repository = TEST_DIR.parents[3]
+        workspace = load_package(repository)
+        packages = {package.name: package for package in workspace.workspace_members}
+        base = packages["profile_base"]
+        full = packages["profile_full"]
+        canonical = packages["canonical"]
+
+        reference = ProviderOperation("profile_base.integration.references", "reference")
+        canonical.provider_operations = [reference]
+        checker = _SemanticChecker(canonical, (base, full))
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        self.assertEqual({}, checker.provider_backing)
+
+        operations = [
+            ProviderOperation("profile_base.integration.references", "occurrence discovery"),
+            ProviderOperation("profile_base.integration.structure", "structural mappings"),
+            ProviderOperation("profile_base.integration.packages", "surface evidence"),
+            ProviderOperation("profile_full.intent", "intent occurrence discovery"),
+            ProviderOperation("profile_full.design", "relation completeness"),
+            ProviderOperation("profile_full.references", "selection completeness"),
+            ProviderOperation("profile_full.publication", "publication authority"),
+            ProviderOperation("profile_full.composition", "selection evidence"),
+        ]
+        canonical.provider_operations = operations
+        canonical.provider_selections = {}
+        checker = _SemanticChecker(canonical, (base, full))
+        self.assertEqual(
+            [
+                f"{operation.interface}: error semantic.provider-backed {operation.capability}: operational use requires a selected implementation supplying this provider capability"
+                for operation in sorted(operations, key=lambda operation: (operation.interface, operation.capability))
+            ],
+            [str(finding) for finding in checker.run()],
+        )
+
+        canonical.provider_selections = {operation.interface: "layout.default" for operation in operations}
+        checker = _SemanticChecker(canonical, (base, full))
+        self.assertEqual(
+            [
+                f"{operation.interface}: error semantic.provider-backed {operation.capability}: selected implementation does not supply the operation's provider capability"
+                for operation in sorted(operations, key=lambda operation: (operation.interface, operation.capability))
+            ],
+            [str(finding) for finding in checker.run()],
+        )
+
+        canonical.provider_selections = {operation.interface: "default" for operation in operations}
+        checker = _SemanticChecker(canonical, (base, full))
+        self.assertEqual([], [str(finding) for finding in checker.run()])
+        self.assertEqual(set(operations), set(checker.provider_backing))
+        self.assertEqual({"canonical.h.md"}, {target.source.path for target in checker.provider_backing.values()})
+
+
+class WorkspaceDependencyCase(PackageFixtures, unittest.TestCase):
+    LANGUAGE = "pkg:quoll/rete-labs.ru/quoll/language"
+    CANONICAL = "pkg:quoll/rete-labs.ru/quoll/canonical"
+    STD = "pkg:quoll/rete-labs.ru/quoll/std"
+
+    def package(self, root: Path, name: str, pid: str, *, dependencies: list[str] | None = None, body: str = "Root.\n") -> None:
+        dependency_text = ", ".join(f'"{item}"' for item in (dependencies or []))
+        package_root = root / name
+        if body.startswith("+++\n"):
+            body = self.with_kind(body)
+        else:
+            body = '+++\nimplementation = "self"\n+++\n' + body
+        if re.search(r"(?m)^implementation\s*=", body) is None:
+            body = body.replace("+++\n", '+++\nimplementation = "self"\n', 1)
+        body = self.with_kind(body)
+        for relative, text in {
+            "package.quoll.toml": f'id = "{pid}"\nedition = "0.7.0"\ndescription = "{name}."\ndependencies = [{dependency_text}]\n',
+            "modules.quoll.toml": "modules = []\n",
+            "package.lock.quoll.toml": "dependencies = []\n",
+            f"{name}.h.md": body,
+        }.items():
+            path = package_root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def workspace(self, root: Path, *, current_item: str, canonical_item: str, members: tuple[str, ...] = ("language", "canonical", "std")) -> None:
+        (root / "workspace.quoll.toml").parent.mkdir(parents=True, exist_ok=True)
+        (root / "workspace.quoll.toml").write_text(
+            'packages = [' + ", ".join(f'"{name}"' for name in members) + ']\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            encoding="utf-8",
+        )
+        (root / "workspace.decisions.md").write_text("**WS-1. Shared version**\n*Because* Coordinated.\n", encoding="utf-8")
+        self.package(
+            root,
+            "language",
+            self.LANGUAGE,
+            body='+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  ' + current_item + '    public\n```\n',
+        )
+        self.package(
+            root,
+            "canonical",
+            self.CANONICAL,
+            dependencies=[self.LANGUAGE + "@v1.0.0"],
+            body=f'A [language.default.{canonical_item}].\n',
+        )
+        self.package(root, "std", self.STD)
+
+    def test_three_member_current_and_matching_baseline_surfaces_at_head(self) -> None:
+        current = self.root / "current"
+        baseline = self.root / "baseline"
+        self.workspace(current, current_item="new", canonical_item="new")
+        self.workspace(baseline, current_item="old", canonical_item="old")
+        findings = check_workspace(load_package(current), load_package(baseline, baseline=True))
+        self.assertEqual([], [str(finding) for finding in findings])
+        self.assertEqual([], [str(finding) for finding in check_workspace(load_package(current))])
+
+    def test_missing_declared_language_surface_fails_closed(self) -> None:
+        current = self.root / "current"
+        self.workspace(current, current_item="thing", canonical_item="thing", members=("canonical", "std"))
+        findings = check_workspace(load_package(current))
+        self.assertIn("semantic.dependency-surface", {finding.rule for finding in findings})
+        self.assertTrue(any(finding.subject == self.LANGUAGE for finding in findings))
+
+    def test_standalone_canonical_lock_is_deterministic_and_offline(self) -> None:
+        language_root = self.root / "standalone/language"
+        canonical_root = self.root / "standalone/canonical"
+        self.package(
+            language_root.parent,
+            "language",
+            self.LANGUAGE,
+            body='+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  thing    public\n```\n',
+        )
+        self.package(
+            canonical_root.parent,
+            "canonical",
+            self.CANONICAL,
+            dependencies=[self.LANGUAGE + "@v1.0.0"],
+            body="A [language.default.thing].\n",
+        )
+        lock = (
+            "[[dependencies]]\n"
+            f'id = "{self.LANGUAGE}@v1.0.0"\nhash = "{VALID_HASH}"\n'
+            "[[dependencies.sources]]\n"
+            'locator = "github.com/rete-labs/quoll/language@v1.0.0"\n'
+            f'commit = "{VALID_COMMIT}"\ntag = "language/v1.0.0"\n'
+        )
+        (canonical_root / "package.lock.quoll.toml").write_text(lock, encoding="utf-8")
+        language = load_package(language_root)
+        canonical = load_package(canonical_root)
+        self.assertEqual([], [str(finding) for finding in canonical.findings])
+        self.assertEqual([], [str(finding) for finding in check_package(canonical, dependency_packages=(language,))])
+        locked = canonical.lock["dependencies"][0]
+        self.assertEqual(VALID_HASH, locked["hash"])
+        self.assertEqual(VALID_COMMIT, locked["sources"][0]["commit"])
+        self.assertEqual("language/v1.0.0", locked["sources"][0]["tag"])
 
 
 class SelectorCase(unittest.TestCase):

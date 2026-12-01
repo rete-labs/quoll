@@ -1,6 +1,6 @@
 # Quoll
 
-This repository holds Quoll, a language for the source of a system, and the packages written in it. What the language is, who writes and reads it, and what it aims at is stated by the language itself, in [`language/language.h.md`](language/language.h.md); the whole definition is the [`language`](language/) package, written in Quoll. It is the one reference for the language: read the parts your work needs, and never restate them anywhere else.
+This repository holds Quoll, a language for the source of a system, and the packages written in it. What the language is, who writes and reads it, and what it aims at is stated by the language itself, in [`language/language.h.md`](language/language.h.md); the definition is written in Quoll across the packages rooted at [`language/language.h.md`](language/language.h.md), [`profile_base/profile_base.h.md`](profile_base/profile_base.h.md) and [`profile_full/profile_full.h.md`](profile_full/profile_full.h.md), the latter two being the separated provider-definition packages, while [`canonical/canonical.h.md`](canonical/canonical.h.md) remains the separately consumed canonical realization. It is the one reference for the language: read the parts your work needs, and never restate them anywhere else.
 
 Every directory at the repository's top holding a `package.quoll.toml` is a package, written in Quoll; together they form one workspace, released at one shared version with a separate `<package-path>/vX.Y.Z` tag for each package.
 

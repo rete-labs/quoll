@@ -46,8 +46,8 @@
 *Accepting* that deterministic output requires the consumer to sort, and that no size, timestamps or permissions are exposed.
 *Rejected* guaranteed [name] sorting, which imposes an ordering cost and requires an order for unconvertible [name]s; and [name]s with existence-only inspection, which cannot support safe recursive traversal or distinguish a missing [path] from other inspection [failure]s.
 
-**FS-9. Provide [default] through each target language's standard library, adapting it only where needed to keep [default]'s promises.**
+**FS-9. Provide [default] through each target language's standard library, adapting it only where needed to keep [default]'s promises, with the owning body explicitly naming `default` in its implements list.**
 *Stated by* [delegation].
 *Because* target standard libraries already provide native file-system operations, leaving only their differences from [default]'s promises to adapt.
-*Accepting* that each target may require different adaptation.
+*Accepting* that each target may require different adaptation and that the existing owning body declares `implements = ["default"]` rather than relying on its presence alone.
 *Rejected* an independent file-system implementation, which duplicates facilities the target already supplies; and no body, which would leave [default] abstract.

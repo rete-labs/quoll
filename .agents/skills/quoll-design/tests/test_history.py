@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -14,7 +16,9 @@ from quollcheck import (  # noqa: E402
     Finding,
     Package,
     check_package,
+    check_workspace,
     decision_lifetime_findings,
+    load_lifetime_plan,
     load_package,
     prose_findings,
     semantic_findings,
@@ -49,7 +53,7 @@ class PackageFixtures:
         self.write(
             root,
             "package.quoll.toml",
-            f'id = "{PID}"\nedition = "0.6.0"\ndescription = "Demo."\ndependencies = []\n',
+            f'id = "{PID}"\nedition = "0.7.0"\ndescription = "Demo."\ndependencies = []\n',
         )
         self.write(
             root,
@@ -57,11 +61,85 @@ class PackageFixtures:
             "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n",
         )
         self.write(root, "package.lock.quoll.toml", "dependencies = []\n")
-        self.write(root, "demo.h.md", "Root.\n")
+        supplied = {
+            relative: textwrap.dedent(text)
+            for relative, text in (files or {}).items()
+        }
+        generated = {
+            "demo.h.md",
+            *(f"{module}/{module.rsplit('/', 1)[-1]}.h.md" for module in modules),
+        }
+        body_defaults = {
+            relative: relative.removesuffix(".body.md") + ".h.md"
+            for relative in supplied
+            if relative.endswith(".body.md")
+            and relative.removesuffix(".body.md") + ".h.md" in generated | supplied.keys()
+        }
+        implemented_headers = set(body_defaults.values())
+        for body, body_text in supplied.items():
+            if not body.endswith(".body.md"):
+                continue
+            match = re.search(r"(?m)^implements\s*=\s*(\[[^\]]*\])", body_text)
+            if match is None:
+                continue
+            module_path = body.rsplit("/", 1)[0] if "/" in body else ""
+            default_header = body.removesuffix(".body.md") + ".h.md"
+            for reference in re.findall(r"[\"']([^\"']+)[\"']", match.group(1)):
+                header = None
+                if reference == "default":
+                    header = default_header
+                elif "." not in reference:
+                    header = f"{module_path}/{reference}.h.md" if module_path else f"{reference}.h.md"
+                elif module_path and reference.startswith(module_path + "."):
+                    suffix = reference[len(module_path) + 1 :]
+                    header = default_header if suffix == "default" else f"{module_path}/{suffix}.h.md"
+                if header in generated | supplied.keys():
+                    implemented_headers.add(header)
+
+        def with_kind(text: str) -> str:
+            if re.search(r"(?m)^kind\s*=", text) is not None:
+                return text
+            if text.startswith("+++\n"):
+                return text.replace("+++\n", '+++\nkind = "consumer"\n', 1)
+            return '+++\nkind = "consumer"\n+++\n' + text
+
+        def self_header(text: str) -> str:
+            text = with_kind(text)
+            if (
+                'kind = "provider"' in text
+                or "kind = 'provider'" in text
+                or "## Flow" in text
+                or re.search(r"(?m)^implementation\s*=", text) is not None
+            ):
+                return text
+            if text.startswith("+++\n"):
+                return text.replace("+++\n", '+++\nimplementation = "self"\n', 1)
+            return '+++\nimplementation = "self"\n+++\n' + text
+
+        def explicit_default(text: str) -> str:
+            implements_line = next((line for line in text.splitlines() if line.startswith("implements")), "")
+            if '"default"' in implements_line or "'default'" in implements_line:
+                return text
+            if "implements = [" in text:
+                return text.replace("implements = [", 'implements = ["default", ', 1)
+            if text.startswith("+++\n"):
+                return text.replace("+++\n", '+++\nimplements = ["default"]\n', 1)
+            return '+++\nimplements = ["default"]\n+++\n' + text
+
+        self.write(root, "demo.h.md", self_header("Root.\n") if "demo.h.md" not in implemented_headers else with_kind("Root.\n"))
         for module in modules:
             leaf = module.rsplit("/", 1)[-1]
-            self.write(root, f"{module}/{leaf}.h.md", "Module.\n")
-        for relative, text in (files or {}).items():
+            header = f"{module}/{leaf}.h.md"
+            self.write(root, header, self_header("Module.\n") if header not in implemented_headers else with_kind("Module.\n"))
+        for relative, text in supplied.items():
+            if relative.endswith(".h.md"):
+                text = with_kind(text)
+            if relative in body_defaults:
+                default_text = supplied.get(body_defaults[relative], "")
+                if 'kind = "provider"' not in default_text and "kind = 'provider'" not in default_text:
+                    text = explicit_default(text)
+            elif relative.endswith(".h.md") and relative not in implemented_headers:
+                text = self_header(text)
             self.write(root, relative, text)
         return load_package(root, baseline=baseline)
 
@@ -282,6 +360,890 @@ class LifetimeCase(PackageFixtures, unittest.TestCase):
         self.assertEqual([], semantic_findings(package))
         self.assertEqual([], prose_findings(package))
         self.assertEqual([], decision_lifetime_findings(package))
+
+
+class WorkspacePlanFixtures(PackageFixtures):
+    LANGUAGE = "pkg:quoll/rete-labs.ru/quoll/language"
+    CANONICAL = "pkg:quoll/rete-labs.ru/quoll/canonical"
+    STD = "pkg:quoll/rete-labs.ru/quoll/std"
+
+    def package(
+        self,
+        root: Path,
+        name: str,
+        *,
+        modules: tuple[str, ...] = (),
+        decisions: dict[str, str] | None = None,
+        pid: str | None = None,
+        dependencies: tuple[str, ...] = (),
+    ) -> None:
+        package_id = pid or f"pkg:quoll/example.com/{name}"
+        dependency_text = ", ".join(f'"{item}"' for item in dependencies)
+        self.write(root / name, "package.quoll.toml", f'id = "{package_id}"\nedition = "0.7.0"\ndescription = "{name}."\ndependencies = [{dependency_text}]\n')
+        self.write(root / name, "modules.quoll.toml", "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n")
+        self.write(root / name, "package.lock.quoll.toml", "dependencies = []\n")
+        self.write(root / name, f"{name}.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nRoot.\n')
+        for module in modules:
+            leaf = module.rsplit("/", 1)[-1]
+            self.write(root / name, f"{module}/{leaf}.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nModule.\n')
+        for relative, text in (decisions or {}).items():
+            self.write(root / name, relative, text)
+
+    def workspace(self, root: Path, members: tuple[str, ...]) -> None:
+        self.write(root, "workspace.quoll.toml", 'packages = [' + ", ".join(f'"{member}"' for member in members) + ']\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
+
+    def plan(self, root: Path, text: str):
+        path = root / "lifetime-plan.toml"
+        self.write(root, path.name, text)
+        return load_lifetime_plan(path)
+
+    def workspace_findings(self, current: Path, baseline: Path, plan, **kwargs) -> list[Finding]:
+        return check_workspace(
+            load_package(current),
+            load_package(baseline, baseline=True),
+            lifetime_plan=plan,
+            **kwargs,
+        )
+
+
+class PlannedLifetimeCase(WorkspacePlanFixtures, unittest.TestCase):
+    def test_whole_moves_within_and_across_packages(self) -> None:
+        current = self.make({
+            "one/one.decisions.md": "# No active entry.\n",
+            "two/two.decisions.md": "**D-10. Moved**\n*Formerly* D-1\n",
+        }, modules=("one", "two"))
+        baseline = self.make({
+            "one/one.decisions.md": "**D-1. Original**\n",
+        }, modules=("one", "two"), baseline=True)
+        plan = self.plan(self.root.parent, '''\
+            version = 1
+            [[move]]
+            old = "D-1"
+            kind = "whole"
+            complete = true
+            successors = [{ id = "D-10", package = "pkg:quoll/example.com/demo", module = "two" }]
+        ''')
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=plan)])
+
+        case = self.root.parent / "cross"
+        old = case / "baseline"
+        new = case / "current"
+        self.workspace(old, ("language",))
+        self.workspace(new, ("language", "canonical"))
+        self.package(old, "language", modules=("model",), decisions={"model/model.decisions.md": "**MODEL-1. Original**\n"}, pid=self.LANGUAGE)
+        self.package(new, "language", modules=("semantics",), pid=self.LANGUAGE)
+        self.package(new, "canonical", decisions={"canonical.decisions.md": "**SOURCE-29. Moved**\n*Formerly* MODEL-1\n"}, pid=self.CANONICAL)
+        plan = self.plan(case, '''\
+            version = 1
+            [[move]]
+            old = "MODEL-1"
+            kind = "whole"
+            complete = true
+            successors = [{ id = "SOURCE-29", package = "pkg:quoll/rete-labs.ru/quoll/canonical", module = "" }]
+        ''')
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+
+    def test_relocated_pointer_only_stubs_and_fresh_quoll_13(self) -> None:
+        case = self.root.parent / "stubs"
+        old = case / "baseline"
+        new = case / "current"
+        for root in (old, new):
+            self.workspace(root, ("language",))
+        self.package(old, "language", modules=("model",), decisions={
+            "language.decisions.md": "**QUOLL-5. Old root**\n\n**QUOLL-6. Older root**\n",
+            "model/model.decisions.md": "**MODEL-28. Layers**\n\n**MODEL-35. Interfaces**\n",
+        }, pid=self.LANGUAGE)
+        self.package(new, "language", modules=("semantics",), decisions={
+            "language.decisions.md": "**QUOLL-5.** *Superseded by* QUOLL-13\n\n**QUOLL-6.** *Superseded by* QUOLL-13\n\n**QUOLL-13. Final architecture**\n*Rejected* The old choices.\n",
+            "semantics/semantics.decisions.md": "**MODEL-28.** *Superseded by* QUOLL-13\n\n**MODEL-35.** *Superseded by* QUOLL-13\n",
+        }, pid=self.LANGUAGE)
+        records = "\n".join(
+            f'[[stub]]\nid = "{identifier}"\nsuccessor = "QUOLL-13"\npackage = "{self.LANGUAGE}"\nmodule = "{module}"\n'
+            for identifier, module in (("QUOLL-5", ""), ("QUOLL-6", ""), ("MODEL-28", "semantics"), ("MODEL-35", "semantics"))
+        )
+        plan = self.plan(case, "version = 1\n" + records)
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+
+        self.write(old / "language", "language.decisions.md", "**QUOLL-5. Old root**\n\n**QUOLL-6. Older root**\n\n**QUOLL-13. Already committed**\n")
+        stale_plan = self.plan(case, "version = 1\n" + records)
+        findings = self.workspace_findings(new, old, stale_plan)
+        self.assertGreaterEqual(self.rules(findings).count("lifetime.successor-stale"), 4)
+
+    def test_relocated_committed_pointer_stub_retargets_to_fresh_successor(self) -> None:
+        baseline = self.make({
+            "one/one.decisions.md": "**D-1.** *Superseded by* D-2\n",
+            "two/two.decisions.md": "**D-2. Former active**\n",
+        }, modules=("one", "two"), baseline=True)
+        current = self.make({
+            "two/two.decisions.md": "**D-1.** *Superseded by* D-3\n\n**D-2.** *Superseded by* D-3\n\n**D-3. Fresh active**\n",
+        }, modules=("two",))
+        plan = self.plan(self.root.parent, '''\
+            version = 1
+            [[stub]]
+            id = "D-1"
+            successor = "D-3"
+            package = "pkg:quoll/example.com/demo"
+            module = "two"
+            [[stub]]
+            id = "D-2"
+            successor = "D-3"
+            package = "pkg:quoll/example.com/demo"
+            module = "two"
+        ''')
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=plan)])
+
+    def planned_stub_chain_fixture(self, name: str):
+        case = self.root.parent / name
+        baseline = self.make({
+            "model/model.decisions.md": """\
+                **MODEL-3.** *Superseded by* MODEL-44
+
+                **MODEL-7.** *Superseded by* MODEL-29
+
+                **MODEL-20.** *Superseded by* MODEL-27
+
+                **MODEL-44.** *Superseded by* MODEL-45
+
+                **MODEL-27. Former active**
+
+                **MODEL-29. Former active**
+
+                **MODEL-45. Split original**
+                """,
+        }, modules=("model", "semantics"), baseline=True)
+        current = self.make({
+            "model/model.decisions.md": "**MODEL-45. Split original**\n",
+            "semantics/semantics.decisions.md": """\
+                **MODEL-3.** *Superseded by* MODEL-44
+
+                **MODEL-7.** *Superseded by* MODEL-65
+
+                **MODEL-20.** *Superseded by* MODEL-64
+
+                **MODEL-44.** *Superseded by* MODEL-69
+
+                **MODEL-64. Moved active**
+                *Formerly* MODEL-27
+
+                **MODEL-65. Moved active**
+                *Formerly* MODEL-29
+
+                **MODEL-69. Present split portion**
+                *Formerly* MODEL-45, in part
+                """,
+        }, modules=("model", "semantics"))
+        plan = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "MODEL-27"
+            kind = "whole"
+            complete = true
+            successors = [{{ id = "MODEL-64", package = "{PID}", module = "semantics" }}]
+            [[move]]
+            old = "MODEL-29"
+            kind = "whole"
+            complete = true
+            successors = [{{ id = "MODEL-65", package = "{PID}", module = "semantics" }}]
+            [[move]]
+            old = "MODEL-45"
+            kind = "split"
+            complete = false
+            successors = [{{ id = "MODEL-69", package = "{PID}", module = "semantics" }}, {{ id = "MODEL-70", package = "{PID}", module = "workflow" }}]
+            [[stub]]
+            id = "MODEL-3"
+            successor = "MODEL-44"
+            package = "{PID}"
+            module = "semantics"
+            [[stub]]
+            id = "MODEL-7"
+            successor = "MODEL-65"
+            package = "{PID}"
+            module = "semantics"
+            [[stub]]
+            id = "MODEL-20"
+            successor = "MODEL-64"
+            package = "{PID}"
+            module = "semantics"
+            [[stub]]
+            id = "MODEL-44"
+            successor = "MODEL-69"
+            package = "{PID}"
+            module = "semantics"
+        ''')
+        return current, baseline, plan
+
+    def test_planned_moved_stub_chain_matches_a1_records(self) -> None:
+        current, baseline, plan = self.planned_stub_chain_fixture("planned-stub-chain")
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=plan)])
+
+    def test_planned_stub_chain_rejects_unauthorized_and_stale_retargets(self) -> None:
+        current, baseline, plan = self.planned_stub_chain_fixture("unauthorized-stub")
+        self.write(self.root, "semantics/semantics.decisions.md", """\
+            **MODEL-3.** *Superseded by* MODEL-44
+
+            **MODEL-7.** *Superseded by* MODEL-64
+
+            **MODEL-20.** *Superseded by* MODEL-64
+
+            **MODEL-44.** *Superseded by* MODEL-69
+
+            **MODEL-64. Moved active**
+            *Formerly* MODEL-27
+
+            **MODEL-65. Moved active**
+            *Formerly* MODEL-29
+
+            **MODEL-69. Present split portion**
+            *Formerly* MODEL-45, in part
+            """)
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assert_rule(findings, "lifetime.stub-shape")
+        self.assertEqual("MODEL-7", next(finding for finding in findings if finding.rule == "lifetime.stub-shape").subject)
+
+        current, baseline, plan = self.planned_stub_chain_fixture("stale-planned-stub")
+        self.write(self.baseline_root, "semantics/semantics.decisions.md", "**MODEL-65. Already committed**\n")
+        findings = check_package(current, load_package(self.baseline_root, baseline=True), lifetime_plan=plan)
+        self.assertIn("lifetime.successor-stale", self.rules(findings))
+        self.assertTrue(any(finding.rule == "lifetime.successor-stale" and finding.subject == "MODEL-65" for finding in findings))
+
+    def test_changed_stub_follows_old_chain_then_explicit_move(self) -> None:
+        baseline = self.make({
+            "model/model.decisions.md": """\
+                **D-1.** *Superseded by* D-2
+
+                **D-2.** *Superseded by* D-3
+
+                **D-3. Former active**
+                """,
+        }, modules=("model", "semantics"), baseline=True)
+        current = self.make({
+            "model/model.decisions.md": "**D-3. Former active**\n",
+            "semantics/semantics.decisions.md": """\
+                **D-1.** *Superseded by* D-4
+
+                **D-2.** *Superseded by* D-3
+
+                **D-4. Fresh moved active**
+                *Formerly* D-3, in part
+                """,
+        }, modules=("model", "semantics"))
+        plan = self.plan(self.root.parent, f'''\
+            version = 1
+            [[move]]
+            old = "D-3"
+            kind = "split"
+            complete = false
+            successors = [{{ id = "D-4", package = "{PID}", module = "semantics" }}, {{ id = "D-5", package = "{PID}", module = "workflow" }}]
+            [[stub]]
+            id = "D-1"
+            successor = "D-4"
+            package = "{PID}"
+            module = "semantics"
+            [[stub]]
+            id = "D-2"
+            successor = "D-3"
+            package = "{PID}"
+            module = "semantics"
+        ''')
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=plan)])
+
+    def test_unplanned_same_module_stub_retarget_still_fails(self) -> None:
+        baseline = self.make({
+            "model/model.decisions.md": """\
+                **D-1.** *Superseded by* D-2
+
+                **D-2. Former active**
+                """,
+        }, modules=("model",), baseline=True)
+        current = self.make({
+            "model/model.decisions.md": """\
+                **D-1.** *Superseded by* D-4
+
+                **D-4. Fresh moved active**
+                *Formerly* D-2
+                """,
+        }, modules=("model",))
+        plan = self.plan(self.root.parent, f'''\
+            version = 1
+            [[move]]
+            old = "D-2"
+            kind = "whole"
+            complete = true
+            successors = [{{ id = "D-4", package = "{PID}", module = "model" }}]
+        ''')
+        findings = check_package(current, baseline, lifetime_plan=plan)
+        self.assert_rule(findings, "lifetime.successor-changed")
+        self.assertEqual("D-1", next(finding for finding in findings if finding.rule == "lifetime.successor-changed").subject)
+
+    def test_single_portion_incomplete_split_is_not_a_complete_split(self) -> None:
+        baseline = self.make({
+            "model/model.decisions.md": "**D-1. Original**\n",
+        }, modules=("model", "semantics"), baseline=True)
+        current = self.make({
+            "model/model.decisions.md": "**D-1. Original**\n",
+            "semantics/semantics.decisions.md": "**D-2. Present portion**\n*Formerly* D-1, in part\n",
+        }, modules=("model", "semantics"))
+        incomplete = self.plan(self.root.parent, f'''\
+            version = 1
+            [[move]]
+            old = "D-1"
+            kind = "split"
+            complete = false
+            successors = [{{ id = "D-2", package = "{PID}", module = "semantics" }}]
+        ''')
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=incomplete)])
+        with self.assertRaises(ValueError):
+            self.plan(self.root.parent, f'''\
+                version = 1
+                [[move]]
+                old = "D-1"
+                kind = "split"
+                complete = true
+                successors = [{{ id = "D-2", package = "{PID}", module = "semantics" }}]
+            ''')
+
+    def test_incomplete_split_defers_future_and_out_of_scope_successors(self) -> None:
+        case = self.root.parent / "deferred-split"
+        old = case / "baseline"
+        new = case / "current"
+        for root in (old, new):
+            self.workspace(root, ("language",))
+        self.package(old, "language", modules=("model",), decisions={"model/model.decisions.md": "**MODEL-11. Original**\n"}, pid=self.LANGUAGE)
+        self.package(new, "language", modules=("model", "semantics"), decisions={
+            "model/model.decisions.md": "**MODEL-11. Original**\n",
+            "semantics/semantics.decisions.md": "**MODEL-57. Present portion**\n*Formerly* MODEL-11, in part\n",
+        }, pid=self.LANGUAGE)
+        deferred = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "MODEL-11"
+            kind = "split"
+            complete = false
+            successors = [{{ id = "MODEL-57", package = "{self.LANGUAGE}", module = "semantics" }}, {{ id = "SOURCE-29", package = "{self.CANONICAL}", module = "" }}]
+        ''')
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, deferred)])
+
+        complete = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "MODEL-11"
+            kind = "split"
+            complete = true
+            successors = [{{ id = "MODEL-57", package = "{self.LANGUAGE}", module = "semantics" }}, {{ id = "SOURCE-29", package = "{self.CANONICAL}", module = "" }}]
+        ''')
+        findings = self.workspace_findings(new, old, complete)
+        self.assertIn("lifetime.plan-scope", self.rules(findings))
+        self.assertIn("lifetime.successor-missing", self.rules(findings))
+        self.assertIn("lifetime.move-old-present", self.rules(findings))
+        self.write(new / "language", "semantics/semantics.decisions.md", """\
+            **MODEL-57. Present portion**
+            *Formerly* MODEL-11, in part
+
+            **MODEL-99. Forged portion**
+            *Formerly* MODEL-11, in part
+            """)
+        findings = self.workspace_findings(new, old, deferred)
+        self.assert_rule(findings, "lifetime.successor-unexpected")
+        self.assertEqual("MODEL-99", next(finding for finding in findings if finding.rule == "lifetime.successor-unexpected").subject)
+
+    def test_incomplete_split_retains_original_and_is_not_complete_evidence(self) -> None:
+        case = self.root.parent / "incomplete"
+        old = case / "baseline"
+        new = case / "current"
+        for root in (old, new):
+            self.workspace(root, ("language", "canonical"))
+        self.package(old, "language", modules=("model",), decisions={"model/model.decisions.md": "**MODEL-19. Edition and home**\n"}, pid=self.LANGUAGE)
+        self.package(old, "canonical", pid=self.CANONICAL)
+        self.package(new, "language", modules=("model", "semantics"), decisions={
+            "model/model.decisions.md": "**MODEL-19. Edition and home**\n",
+            "semantics/semantics.decisions.md": "**MODEL-47. Edition**\n*Formerly* MODEL-19, in part\n",
+        }, pid=self.LANGUAGE)
+        self.package(new, "canonical", pid=self.CANONICAL)
+        successors = 'successors = [{ id = "MODEL-47", package = "pkg:quoll/rete-labs.ru/quoll/language", module = "semantics" }, { id = "SOURCE-24", package = "pkg:quoll/rete-labs.ru/quoll/canonical", module = "" }]'
+        incomplete = self.plan(case, f'version = 1\n[[move]]\nold = "MODEL-19"\nkind = "split"\ncomplete = false\n{successors}\n')
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, incomplete)])
+        complete = self.plan(case, f'version = 1\n[[move]]\nold = "MODEL-19"\nkind = "split"\ncomplete = true\n{successors}\n')
+        findings = self.workspace_findings(new, old, complete)
+        self.assert_rule(findings, "lifetime.successor-missing")
+        self.assert_rule(findings, "lifetime.move-old-present")
+
+
+class MixedStageSplitCase(WorkspacePlanFixtures, unittest.TestCase):
+    EXISTING = """\
+        **MODEL-53. Existing portion 53**
+        *Formerly* MODEL-2, in part
+        *Because* Reviewed by the preceding stage.
+
+        **MODEL-66. Existing portion 66**
+        *Formerly* MODEL-32, in part
+        *Because* Reviewed by the preceding stage.
+
+        **MODEL-67. Existing portion 67**
+        *Formerly* MODEL-33, in part
+        *Because* Reviewed by the preceding stage.
+
+        **MODEL-69. Existing portion 69**
+        *Formerly* MODEL-45, in part
+        *Because* Reviewed by the preceding stage.
+        """
+    NEW = """\
+        **MODEL-70. Fresh portion 70**
+        *Formerly* MODEL-2, in part
+
+        **MODEL-71. Fresh portion 71**
+        *Formerly* MODEL-32, in part
+
+        **MODEL-72. Fresh portion 72**
+        *Formerly* MODEL-33, in part
+
+        **MODEL-73. Fresh portion 73**
+        *Formerly* MODEL-45, in part
+        """
+
+    def mixed_fixture(self, name: str):
+        case = self.root.parent / name
+        baseline = self.make({
+            "model/model.decisions.md": """\
+                **MODEL-2. Original 2**
+
+                **MODEL-32. Original 32**
+
+                **MODEL-33. Original 33**
+
+                **MODEL-45. Original 45**
+                """,
+            "semantics/semantics.decisions.md": self.EXISTING,
+        }, modules=("model", "semantics", "workflow"), baseline=True)
+        current = self.make({
+            "model/model.decisions.md": "**MODEL-45. Original 45**\n",
+            "semantics/semantics.decisions.md": self.EXISTING,
+            "workflow/workflow.decisions.md": self.NEW,
+        }, modules=("model", "semantics", "workflow"))
+        plan = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "MODEL-2"
+            kind = "split"
+            complete = true
+            successors = [{{ id = "MODEL-53", package = "{PID}", module = "semantics" }}, {{ id = "MODEL-70", package = "{PID}", module = "workflow" }}]
+            [[move]]
+            old = "MODEL-32"
+            kind = "split"
+            complete = true
+            successors = [{{ id = "MODEL-66", package = "{PID}", module = "semantics" }}, {{ id = "MODEL-71", package = "{PID}", module = "workflow" }}]
+            [[move]]
+            old = "MODEL-33"
+            kind = "split"
+            complete = true
+            successors = [{{ id = "MODEL-67", package = "{PID}", module = "semantics" }}, {{ id = "MODEL-72", package = "{PID}", module = "workflow" }}]
+            [[move]]
+            old = "MODEL-45"
+            kind = "split"
+            complete = false
+            successors = [{{ id = "MODEL-69", package = "{PID}", module = "semantics" }}, {{ id = "MODEL-73", package = "{PID}", module = "workflow" }}]
+        ''')
+        return current, baseline, plan
+
+    def test_mixed_stage_complete_and_incomplete_splits(self) -> None:
+        current, baseline, plan = self.mixed_fixture("mixed-positive")
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=plan)])
+
+    def test_mixed_stage_rejects_changed_forged_and_committed_stale_portions(self) -> None:
+        _current, baseline, plan = self.mixed_fixture("mixed-changed")
+        path = self.root / "semantics/semantics.decisions.md"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace("Existing portion 53", "Changed portion 53"))
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-stale" and finding.subject == "MODEL-53" for finding in findings))
+
+        _current, baseline, plan = self.mixed_fixture("mixed-forged")
+        path = self.root / "workflow/workflow.decisions.md"
+        self.write(self.root, "workflow/workflow.decisions.md", path.read_text(encoding="utf-8").replace("*Formerly* MODEL-2, in part", "*Formerly* MODEL-99, in part"))
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-formerly" and finding.subject == "MODEL-70" for finding in findings))
+        self.assertTrue(any(finding.rule == "lifetime.formerly-forged" and finding.subject == "MODEL-70" for finding in findings))
+
+        _current, _baseline, plan = self.mixed_fixture("mixed-forged-existing")
+        for root in (self.root, self.baseline_root):
+            path = root / "semantics/semantics.decisions.md"
+            self.write(root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace("*Formerly* MODEL-2, in part", "*Formerly* MODEL-99, in part"))
+        findings = check_package(load_package(self.root), load_package(self.baseline_root, baseline=True), lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-formerly" and finding.subject == "MODEL-53" for finding in findings))
+        self.assertTrue(any(finding.rule == "lifetime.successor-stale" and finding.subject == "MODEL-53" for finding in findings))
+
+        _current, baseline, plan = self.mixed_fixture("mixed-duplicate")
+        path = self.root / "semantics/semantics.decisions.md"
+        duplicate = "**MODEL-53. Existing portion 53**\n*Formerly* MODEL-2, in part\n*Because* Reviewed by the preceding stage.\n"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8") + "\n" + duplicate)
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-ambiguous" and finding.subject == "MODEL-53" for finding in findings))
+
+        _current, baseline, plan = self.mixed_fixture("mixed-misplaced")
+        block = "**MODEL-53. Existing portion 53**\n*Formerly* MODEL-2, in part\n*Because* Reviewed by the preceding stage.\n\n"
+        path = self.root / "semantics/semantics.decisions.md"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace(block, ""))
+        path = self.root / "workflow/workflow.decisions.md"
+        self.write(self.root, "workflow/workflow.decisions.md", path.read_text(encoding="utf-8") + "\n" + block)
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-destination" and finding.subject == "MODEL-53" for finding in findings))
+
+        _current, _baseline, plan = self.mixed_fixture("mixed-committed-stale")
+        self.write(self.baseline_root, "workflow/workflow.decisions.md", "**MODEL-70. Already committed**\n")
+        findings = check_package(load_package(self.root), load_package(self.baseline_root, baseline=True), lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-stale" and finding.subject == "MODEL-70" for finding in findings))
+
+    def mixed_whole_stub_fixture(self, name: str):
+        case = self.root.parent / name
+        whole = "**D-2. Existing whole destination**\n*Formerly* D-1\n*Because* Reviewed by the preceding stage.\n"
+        baseline = self.make({
+            "model/model.decisions.md": """\
+                **D-1. Original whole predecessor**
+
+                **D-3.** *Superseded by* D-4
+
+                **D-4. Former pointer target**
+                """,
+            "semantics/semantics.decisions.md": whole + "\n**D-3.** *Superseded by* D-5\n\n**D-5. Current pointer target**\n",
+        }, modules=("model", "semantics"), baseline=True)
+        current = self.make({
+            "model/model.decisions.md": "**D-4. Former pointer target**\n",
+            "semantics/semantics.decisions.md": whole + "\n**D-3.** *Superseded by* D-5\n\n**D-5. Current pointer target**\n",
+        }, modules=("model", "semantics"))
+        plan = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "D-1"
+            kind = "whole"
+            complete = true
+            successors = [{{ id = "D-2", package = "{PID}", module = "semantics" }}]
+            [[stub]]
+            id = "D-3"
+            successor = "D-5"
+            package = "{PID}"
+            module = "semantics"
+        ''')
+        return current, baseline, plan
+
+    def test_mixed_stage_whole_move_and_already_relocated_stub(self) -> None:
+        current, baseline, plan = self.mixed_whole_stub_fixture("mixed-whole-stub-positive")
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=plan)])
+
+    def test_mixed_stage_workspace_uses_staged_baseline_member_identity(self) -> None:
+        case = self.root.parent / "mixed-staged-workspace"
+        old = case / "baseline"
+        new = case / "current"
+        self.workspace(old, ("language",))
+        self.workspace(new, ("language", "canonical"))
+        whole = "**D-2. Existing whole destination**\n*Formerly* D-1\n*Because* Reviewed by the preceding stage.\n"
+        for root in (old, new):
+            self.package(root, "language", modules=("model",), decisions={
+                "model/model.decisions.md": "**D-4. Former pointer target**\n" if root == new else "**D-1. Original whole predecessor**\n\n**D-3.** *Superseded by* D-4\n\n**D-4. Former pointer target**\n",
+            }, pid=self.LANGUAGE)
+            self.package(root, "canonical", modules=("semantics",), decisions={
+                "semantics/semantics.decisions.md": whole + "\n**D-3.** *Superseded by* D-5\n\n**D-5. Current pointer target**\n",
+            }, pid=self.CANONICAL)
+        plan = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "D-1"
+            kind = "whole"
+            complete = true
+            successors = [{{ id = "D-2", package = "{self.CANONICAL}", module = "semantics" }}]
+            [[stub]]
+            id = "D-3"
+            successor = "D-5"
+            package = "{self.CANONICAL}"
+            module = "semantics"
+        ''')
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+
+    def test_mixed_stage_whole_and_stub_reject_changes_duplicates_and_misplacement(self) -> None:
+        _current, baseline, plan = self.mixed_whole_stub_fixture("mixed-whole-changed")
+        path = self.root / "semantics/semantics.decisions.md"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace("Existing whole destination", "Changed whole destination"))
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-stale" and finding.subject == "D-2" for finding in findings))
+
+        _current, baseline, plan = self.mixed_whole_stub_fixture("mixed-whole-forged")
+        path = self.root / "semantics/semantics.decisions.md"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace("*Formerly* D-1", "*Formerly* D-99"))
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-formerly" and finding.subject == "D-2" for finding in findings))
+        self.assertTrue(any(finding.rule == "lifetime.formerly-forged" and finding.subject == "D-2" for finding in findings))
+
+        _current, baseline, plan = self.mixed_whole_stub_fixture("mixed-whole-duplicate")
+        path = self.root / "semantics/semantics.decisions.md"
+        duplicate = "**D-2. Existing whole destination**\n*Formerly* D-1\n*Because* Reviewed by the preceding stage.\n"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8") + "\n" + duplicate)
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-ambiguous" and finding.subject == "D-2" for finding in findings))
+
+        _current, baseline, plan = self.mixed_whole_stub_fixture("mixed-stub-altered")
+        path = self.root / "semantics/semantics.decisions.md"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace("**D-3.** *Superseded by* D-5", "**D-3.** *Superseded by* D-4"))
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-changed" and finding.subject == "D-3" for finding in findings))
+
+        _current, baseline, plan = self.mixed_whole_stub_fixture("mixed-whole-misplaced")
+        block = "**D-2. Existing whole destination**\n*Formerly* D-1\n*Because* Reviewed by the preceding stage.\n\n"
+        path = self.root / "semantics/semantics.decisions.md"
+        self.write(self.root, "semantics/semantics.decisions.md", path.read_text(encoding="utf-8").replace(block, ""))
+        path = self.root / "model/model.decisions.md"
+        self.write(self.root, "model/model.decisions.md", path.read_text(encoding="utf-8") + "\n" + block)
+        findings = check_package(load_package(self.root), baseline, lifetime_plan=plan)
+        self.assertTrue(any(finding.rule == "lifetime.successor-destination" and finding.subject == "D-2" for finding in findings))
+
+
+class SplitPlanCase(WorkspacePlanFixtures, unittest.TestCase):
+    PAIRS = {
+        "MODEL-19": ("MODEL-47", "SOURCE-24"),
+        "MODEL-23": ("MODEL-48", "SOURCE-25"),
+        "MODEL-24": ("MODEL-49", "SOURCE-26"),
+        "MODEL-25": ("MODEL-50", "SOURCE-27"),
+        "MODEL-26": ("MODEL-51", "SOURCE-28"),
+    }
+
+    def direct_fixture(
+        self,
+        name: str,
+        *,
+        omit: tuple[str, ...] = (),
+        language_extra: str = "",
+        canonical_extra: str = "",
+        stale: bool = False,
+        unplanned_stub: bool = False,
+        omit_in_part: bool = False,
+    ):
+        case = self.root.parent / name
+        old = case / "baseline"
+        new = case / "current"
+        self.workspace(old, ("language", "std"))
+        self.workspace(new, ("language", "canonical", "std"))
+        baseline_model = "\n".join(f"**{old_id}. Original {old_id}**\n" for old_id in self.PAIRS)
+        self.package(old, "language", modules=("model", "source", "semantics") if stale else ("model", "source"), decisions={
+            "model/model.decisions.md": baseline_model,
+            "source/source.decisions.md": "**SOURCE-17. No separate canonical package**\n",
+            **({"semantics/semantics.decisions.md": "**MODEL-47. Already committed**\n"} if stale else {}),
+        }, pid=self.LANGUAGE)
+        self.package(old, "std", pid=self.STD)
+        language_entries = []
+        canonical_entries = ["**SOURCE-17.** *Superseded by* SOURCE-24\n"]
+        for old_id, (neutral, concrete) in self.PAIRS.items():
+            if neutral not in omit:
+                formerly = old_id if omit_in_part and neutral == "MODEL-47" else f"{old_id}, in part"
+                language_entries.append(f"**{neutral}. Neutral portion**\n*Formerly* {formerly}\n")
+            if concrete not in omit:
+                rejected = "*Rejected* Language colocation and no separate package.\n" if concrete == "SOURCE-24" else ""
+                canonical_entries.append(f"**{concrete}. Canonical portion**\n*Formerly* {old_id}, in part\n{rejected}")
+        if unplanned_stub:
+            language_entries.append("**MODEL-19.** *Superseded by* MODEL-47\n")
+        self.package(new, "language", modules=("semantics",), decisions={
+            "semantics/semantics.decisions.md": "\n".join(language_entries) + language_extra,
+        }, pid=self.LANGUAGE)
+        self.package(new, "canonical", decisions={"canonical.decisions.md": "\n".join(canonical_entries) + canonical_extra}, pid=self.CANONICAL)
+        self.package(new, "std", pid=self.STD)
+        move_text = ""
+        for old_id, (neutral, concrete) in self.PAIRS.items():
+            move_text += (
+                f'[[move]]\nold = "{old_id}"\nkind = "split"\ncomplete = true\n'
+                f'successors = [{{ id = "{neutral}", package = "{self.LANGUAGE}", module = "semantics" }}, '
+                f'{{ id = "{concrete}", package = "{self.CANONICAL}", module = "" }}]\n'
+            )
+        move_text += f'[[stub]]\nid = "SOURCE-17"\nsuccessor = "SOURCE-24"\npackage = "{self.CANONICAL}"\nmodule = ""\n'
+        return new, old, self.plan(case, "version = 1\n" + move_text)
+
+    def test_direct_original_to_final_model_splits_and_source_17_stub(self) -> None:
+        new, old, plan = self.direct_fixture("direct-positive")
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+        language = load_package(new / "language")
+        canonical = load_package(new / "canonical")
+        language_decisions = {decision.id: decision for decision in language.module_map["semantics"].decisions.decisions}
+        canonical_decisions = {decision.id: decision for decision in canonical.module_map[""].decisions.decisions}
+        for old_id, (neutral, concrete) in self.PAIRS.items():
+            self.assertEqual(f"{old_id}, in part", language_decisions[neutral].fields["Formerly"])
+            self.assertEqual(f"{old_id}, in part", canonical_decisions[concrete].fields["Formerly"])
+            self.assertNotIn(old_id, language_decisions)
+            self.assertNotIn(old_id, canonical_decisions)
+        self.assertIn("colocation", canonical_decisions["SOURCE-24"].fields["Rejected"])
+        self.assertFalse(canonical_decisions["SOURCE-17"].active)
+        self.assertEqual("SOURCE-24", canonical_decisions["SOURCE-17"].successor)
+        self.assertEqual("", canonical_decisions["SOURCE-17"].title)
+
+    def test_every_missing_required_split_portion_fails(self) -> None:
+        for successor in (item for pair in self.PAIRS.values() for item in pair):
+            with self.subTest(successor=successor):
+                new, old, plan = self.direct_fixture(f"missing-{successor}", omit=(successor,))
+                findings = self.workspace_findings(new, old, plan)
+                self.assertIn("lifetime.successor-missing", self.rules(findings), [str(finding) for finding in findings])
+
+    def test_unplanned_stub_unexpected_successor_omitted_part_forgery_and_stale_fail(self) -> None:
+        cases = (
+            ("unplanned-stub", {"unplanned_stub": True}, "lifetime.move-old-present"),
+            ("unexpected", {"canonical_extra": "\n**SOURCE-29. Unexpected**\n*Formerly* MODEL-19, in part\n"}, "lifetime.successor-unexpected"),
+            ("omitted-part", {"omit_in_part": True}, "lifetime.successor-formerly"),
+            ("forged", {"language_extra": "\n**MODEL-99. Forged**\n*Formerly* MODEL-6, in part\n"}, "lifetime.formerly-forged"),
+            ("stale", {"stale": True}, "lifetime.successor-stale"),
+        )
+        for name, kwargs, rule in cases:
+            with self.subTest(name=name):
+                new, old, plan = self.direct_fixture(name, **kwargs)
+                self.assertIn(rule, self.rules(self.workspace_findings(new, old, plan)))
+
+    def test_two_whole_claims_and_duplicate_destinations_fail(self) -> None:
+        baseline = self.make({"one/one.decisions.md": "**D-1. Original**\n"}, modules=("one", "two"), baseline=True)
+        current = self.make({"two/two.decisions.md": "**D-2. First**\n*Formerly* D-1\n\n**D-3. Second**\n*Formerly* D-1\n"}, modules=("two",))
+        plan = self.plan(self.root.parent, '''\
+            version = 1
+            [[move]]
+            old = "D-1"
+            kind = "whole"
+            complete = true
+            successors = [{ id = "D-2", package = "pkg:quoll/example.com/demo", module = "two" }]
+        ''')
+        self.assertIn("lifetime.successor-unexpected", self.rules(check_package(current, baseline, lifetime_plan=plan)))
+        with self.assertRaises(ValueError):
+            self.plan(self.root.parent, '''\
+                version = 1
+                [[move]]
+                old = "D-1"
+                kind = "split"
+                complete = true
+                successors = [{ id = "D-2", package = "pkg:quoll/example.com/demo", module = "two" }, { id = "D-3", package = "pkg:quoll/example.com/demo", module = "two" }]
+            ''')
+
+    def test_model_45_shaped_semantics_workflow_canonical_three_way_split(self) -> None:
+        case = self.root.parent / "three-way"
+        old = case / "baseline"
+        new = case / "current"
+        self.workspace(old, ("language",))
+        self.workspace(new, ("language", "canonical"))
+        self.package(old, "language", modules=("model",), decisions={"model/model.decisions.md": "**MODEL-45. Public surface**\n"}, pid=self.LANGUAGE)
+        self.package(new, "language", modules=("semantics", "workflow"), decisions={
+            "semantics/semantics.decisions.md": "**MODEL-47. Neutral closure**\n*Formerly* MODEL-45, in part\n",
+            "workflow/workflow.decisions.md": "**MODEL-48. Mixed closure**\n*Formerly* MODEL-45, in part\n",
+        }, pid=self.LANGUAGE)
+        self.package(new, "canonical", decisions={"canonical.decisions.md": "**SOURCE-24. Canonical reading**\n*Formerly* MODEL-45, in part\n"}, pid=self.CANONICAL)
+        plan = self.plan(case, f'''\
+            version = 1
+            [[move]]
+            old = "MODEL-45"
+            kind = "split"
+            complete = true
+            successors = [{{ id = "MODEL-47", package = "{self.LANGUAGE}", module = "semantics" }}, {{ id = "MODEL-48", package = "{self.LANGUAGE}", module = "workflow" }}, {{ id = "SOURCE-24", package = "{self.CANONICAL}", module = "" }}]
+        ''')
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+
+
+class CommittedRestorationCase(WorkspacePlanFixtures, unittest.TestCase):
+    def git(self, root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(root), *arguments],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    def fixture(self, name: str, *, restore: bool = True, committed_stub: bool = False, relocated: bool = True):
+        case = self.root.parent / name
+        repository = case / "git"
+        committed_text = (
+            "**MODEL-35.** *Superseded by* MODEL-46\n\n**MODEL-46. Uncommitted-looking amendment**\n"
+            if committed_stub
+            else "**MODEL-35. Serve five consumer interfaces**\n*Because* Committed active predecessor.\n"
+        )
+        self.write(repository, "language/model/model.decisions.md", committed_text)
+        repository.mkdir(parents=True, exist_ok=True)
+        self.git(repository, "init", "-q")
+        self.git(repository, "config", "user.name", "Fixture")
+        self.git(repository, "config", "user.email", "fixture@example.invalid")
+        self.git(repository, "add", "language/model/model.decisions.md")
+        self.git(repository, "commit", "-q", "-m", "fixture predecessor")
+        old = case / "baseline"
+        new = case / "current"
+        for root in (old, new):
+            self.workspace(root, ("language",))
+        self.package(old, "language", modules=("model",), decisions={
+            "model/model.decisions.md": "**MODEL-35.** *Superseded by* MODEL-46\n\n**MODEL-46. Intermediate model split**\n",
+        }, pid=self.LANGUAGE)
+        destination = "semantics" if relocated else "model"
+        self.package(new, "language", modules=(destination,), decisions={
+            "language.decisions.md": "**QUOLL-13. Final architecture**\n*Rejected* The intermediate choice.\n",
+            f"{destination}/{destination}.decisions.md": "**MODEL-35.** *Superseded by* QUOLL-13\n",
+        }, pid=self.LANGUAGE)
+        restoration = f'''\
+            [[restore_committed]]
+            id = "MODEL-35"
+            package = "{self.LANGUAGE}"
+            module = "model"
+            source = "language/model/model.decisions.md"
+            uncommitted_successor = "MODEL-46"
+        ''' if restore else ""
+        plan = self.plan(case, f'''\
+            version = 1
+            withdraw_uncommitted = ["MODEL-46"]
+            [[stub]]
+            id = "MODEL-35"
+            successor = "QUOLL-13"
+            package = "{self.LANGUAGE}"
+            module = "{destination}"
+            {restoration}
+        ''')
+        return new, old, plan, repository
+
+    def test_exact_frozen_model_35_shape_passes_only_with_git_restoration(self) -> None:
+        new, old, plan, repository = self.fixture("restored-positive")
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+        new, old, without_restoration, repository = self.fixture("restored-missing-record", restore=False)
+        findings = self.workspace_findings(new, old, without_restoration, lifetime_git_root=repository)
+        self.assertIn("lifetime.successor-changed", self.rules(findings))
+        new, old, plan, repository = self.fixture("restored-missing-git")
+        findings = self.workspace_findings(new, old, plan)
+        self.assertIn("lifetime.restoration-unproved", self.rules(findings))
+        self.assertIn("lifetime.withdrawal-unproved", self.rules(findings))
+
+    def test_committed_stub_alteration_is_not_restored(self) -> None:
+        new, old, plan, repository = self.fixture("committed-stub", committed_stub=True)
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.restoration-unproved", self.rules(findings))
+        self.assertIn("lifetime.withdrawal-unproved", self.rules(findings))
+
+    def test_absence_proof_ignores_test_code_but_not_committed_decision_source(self) -> None:
+        new, old, plan, repository = self.fixture("fixture-only-id")
+        self.write(repository, "tests/test_history.py", "WITHDRAWN_ID = 'MODEL-46'\n")
+        self.git(repository, "add", "tests/test_history.py")
+        self.git(repository, "commit", "-q", "-m", "test-only identifier")
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+
+        new, old, plan, repository = self.fixture("committed-decision-id")
+        path = repository / "language/model/model.decisions.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\n**MODEL-46. Actually committed**\n", encoding="utf-8")
+        self.git(repository, "add", "language/model/model.decisions.md")
+        self.git(repository, "commit", "-q", "-m", "committed decision identifier")
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.restoration-unproved", self.rules(findings))
+        self.assertIn("lifetime.withdrawal-unproved", self.rules(findings))
+
+    def test_restoration_precedes_generic_history_without_rewriting_baseline(self) -> None:
+        new, old, plan, repository = self.fixture("restored-generic", relocated=False)
+        baseline_path = old / "language/model/model.decisions.md"
+        before = baseline_path.read_bytes()
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+        self.assertEqual(before, baseline_path.read_bytes())
+
+    def test_altered_committed_stub_same_module_still_fails(self) -> None:
+        new, old, plan, repository = self.fixture("committed-stub-generic", committed_stub=True, relocated=False)
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.restoration-unproved", self.rules(findings))
+        self.assertIn("lifetime.successor-changed", self.rules(findings))
 
 
 class ProseCase(PackageFixtures, unittest.TestCase):
@@ -589,6 +1551,178 @@ class AggregationCase(PackageFixtures, unittest.TestCase):
             {"toml.syntax", "semantic.resolved", "prose.bare-compound", "lifetime.withdrawn"} <= rules,
             sorted(rules),
         )
+
+
+class RatifiedLifetimeFormsCase(WorkspacePlanFixtures, unittest.TestCase):
+    BASE = "pkg:quoll/example.com/profile_base"
+    FULL = "pkg:quoll/example.com/profile_full"
+
+    def same_id_fixture(self, name: str):
+        case = self.root.parent / name
+        old = case / "baseline"
+        new = case / "current"
+        self.workspace(old, ("language",))
+        self.workspace(new, ("language", "canonical"))
+        self.package(old, "language", decisions={"language.decisions.md": "**D-1. Original**\n"}, pid=self.LANGUAGE)
+        self.package(new, "language", pid=self.LANGUAGE)
+        self.package(new, "canonical", decisions={"canonical.decisions.md": "**D-1. Moved**\n*Formerly* D-1\n*Rejected* The old place.\n"}, pid=self.CANONICAL)
+        plan = self.plan(case, self.same_id_plan(self.CANONICAL))
+        return new, old, plan
+
+    @staticmethod
+    def same_id_plan(destination: str, module: str = "") -> str:
+        return f'''\
+            version = 1
+            [[move]]
+            old = "D-1"
+            kind = "whole"
+            complete = true
+            successors = [{{ id = "D-1", package = "{destination}", module = "{module}" }}]
+        '''
+
+    def test_same_id_whole_move_and_negative_identity_checks(self) -> None:
+        new, old, plan = self.same_id_fixture("same-id-positive")
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+
+        current = self.make({"two/two.decisions.md": "**D-1. Moved module**\n*Formerly* D-1\n"}, modules=("one", "two"))
+        baseline = self.make({"one/one.decisions.md": "**D-1. Original module**\n"}, modules=("one", "two"), baseline=True)
+        local = self.plan(self.root.parent, self.same_id_plan(PID, "two"))
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline, lifetime_plan=local)])
+
+        self.package(new, "canonical", decisions={"canonical.decisions.md": "**D-1. Moved**\n"}, pid=self.CANONICAL)
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.successor-formerly")
+
+        new, old, plan = self.same_id_fixture("same-id-forged")
+        self.write(new / "canonical", "canonical.decisions.md", "**D-1. Moved**\n*Formerly* D-99\n")
+        findings = self.workspace_findings(new, old, plan)
+        self.assert_rule(findings, "lifetime.successor-formerly")
+        self.assert_rule(findings, "lifetime.formerly-forged")
+
+        new, old, plan = self.same_id_fixture("same-id-same-destination")
+        self.package(new, "language", decisions={"language.decisions.md": "**D-1. Not moved**\n*Formerly* D-1\n"}, pid=self.LANGUAGE)
+        same = self.plan(old.parent, self.same_id_plan(self.LANGUAGE))
+        self.assert_rule(self.workspace_findings(new, old, same), "lifetime.same-id-destination")
+
+        new, old, plan = self.same_id_fixture("same-id-old-active")
+        self.package(new, "language", decisions={"language.decisions.md": "**D-1. Still active**\n"}, pid=self.LANGUAGE)
+        findings = self.workspace_findings(new, old, plan)
+        self.assert_rule(findings, "lifetime.move-old-present")
+        self.assert_rule(findings, "lifetime.successor-destination")
+
+        new, old, plan = self.same_id_fixture("same-id-duplicate-old")
+        self.package(old, "language", modules=("model",), decisions={
+            "language.decisions.md": "**D-1. Original**\n",
+            "model/model.decisions.md": "**D-1. Duplicate**\n",
+        }, pid=self.LANGUAGE)
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.plan-old")
+
+        new, old, plan = self.same_id_fixture("same-id-duplicate-new")
+        self.package(new, "canonical", modules=("semantics",), decisions={
+            "canonical.decisions.md": "**D-1. Moved**\n*Formerly* D-1\n",
+            "semantics/semantics.decisions.md": "**D-1. Duplicate**\n*Formerly* D-1\n",
+        }, pid=self.CANONICAL)
+        findings = self.workspace_findings(new, old, plan)
+        self.assert_rule(findings, "lifetime.duplicate-id")
+        self.assert_rule(findings, "lifetime.successor-destination")
+
+        new, old, plan = self.same_id_fixture("same-id-stale")
+        self.package(old, "canonical", decisions={"canonical.decisions.md": "**D-1. Already present**\n*Formerly* D-1\n"}, pid=self.CANONICAL)
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.plan-old")
+
+    def split_plan(self, *, kind="split", successors=None, stub_target="QUOLL-14", include_stub=True) -> str:
+        successors = successors or [
+            ("QUOLL-14", self.LANGUAGE, ""),
+            ("BASE-1", self.BASE, ""),
+            ("FULL-1", self.FULL, ""),
+        ]
+        targets = ",\n".join(
+            f'  {{ id = "{identifier}", package = "{package}", module = "{module}" }}'
+            for identifier, package, module in successors
+        )
+        stub = f'''\
+            [[stub]]
+            id = "QUOLL-13"
+            successor = "{stub_target}"
+            package = "{self.LANGUAGE}"
+            module = ""
+        ''' if include_stub else ""
+        return f'''\
+            version = 1
+            [[move]]
+            old = "QUOLL-13"
+            kind = "{kind}"
+            complete = true
+            successors = [
+{targets}
+            ]
+        ''' + stub
+
+    def split_fixture(self, name: str):
+        case = self.root.parent / name
+        old = case / "baseline"
+        new = case / "current"
+        self.workspace(old, ("language",))
+        self.workspace(new, ("language", "profile_base", "profile_full"))
+        self.package(old, "language", decisions={"language.decisions.md": "**QUOLL-13. Original composition**\n*Rejected* The old colocation.\n"}, pid=self.LANGUAGE)
+        self.package(new, "language", decisions={"language.decisions.md": "**QUOLL-14. Consumer composition**\n*Formerly* QUOLL-13, in part\n*Rejected* The old colocation.\n\n**QUOLL-13.** *Superseded by* QUOLL-14\n"}, pid=self.LANGUAGE)
+        self.package(new, "profile_base", decisions={"profile_base.decisions.md": "**BASE-1. Base boundary**\n*Formerly* QUOLL-13, in part\n*Rejected* Consumer-only placement.\n"}, pid=self.BASE)
+        self.package(new, "profile_full", decisions={"profile_full.decisions.md": "**FULL-1. Full boundary**\n*Formerly* QUOLL-13, in part\n*Rejected* A single provider package.\n"}, pid=self.FULL)
+        plan = self.plan(case, self.split_plan())
+        return new, old, plan
+
+    def test_complete_split_with_old_id_pointer_and_all_negative_checks(self) -> None:
+        new, old, plan = self.split_fixture("split-pointer-positive")
+        self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
+        members = {member.name: member for member in load_package(new).workspace_members}
+        for member, identifier in (("language", "QUOLL-14"), ("profile_base", "BASE-1"), ("profile_full", "FULL-1")):
+            active = next(decision for decision in members[member].module_map[""].decisions.decisions if decision.id == identifier)
+            self.assertEqual("QUOLL-13, in part", active.fields["Formerly"])
+            self.assertIn("Rejected", active.fields)
+        pointer = next(decision for decision in members["language"].module_map[""].decisions.decisions if decision.id == "QUOLL-13")
+        self.assertFalse(pointer.active)
+        self.assertEqual("QUOLL-14", pointer.successor)
+
+        new, old, plan = self.split_fixture("split-whole-stub")
+        self.write(old.parent, "invalid.toml", self.split_plan(kind="whole", successors=[("QUOLL-14", self.LANGUAGE, "")]))
+        with self.assertRaisesRegex(ValueError, "whole move"):
+            load_lifetime_plan(old.parent / "invalid.toml")
+
+        new, old, plan = self.split_fixture("split-wrong-plan-pointer")
+        self.write(old.parent, "invalid.toml", self.split_plan(stub_target="OTHER"))
+        with self.assertRaisesRegex(ValueError, "declared active successor"):
+            load_lifetime_plan(old.parent / "invalid.toml")
+
+        new, old, plan = self.split_fixture("split-full-stub")
+        self.write(new / "language", "language.decisions.md", "**QUOLL-14. Consumer composition**\n*Formerly* QUOLL-13, in part\n\n**QUOLL-13. Full old text**\n*Rejected* Not pointer-only.\n")
+        findings = self.workspace_findings(new, old, plan)
+        self.assert_rule(findings, "lifetime.stub-shape")
+        self.assert_rule(findings, "lifetime.move-old-present")
+
+        new, old, plan = self.split_fixture("split-missing-portion")
+        self.write(new / "profile_base", "profile_base.decisions.md", "# No BASE-1.\n")
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.successor-missing")
+
+        new, old, plan = self.split_fixture("split-old-active")
+        self.write(new / "language", "language.decisions.md", "**QUOLL-14. Consumer composition**\n*Formerly* QUOLL-13, in part\n\n**QUOLL-13. Still active**\n")
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.move-old-present")
+
+        new, old, plan = self.split_fixture("split-wrong-current-pointer")
+        self.write(new / "language", "language.decisions.md", "**QUOLL-14. Consumer composition**\n*Formerly* QUOLL-13, in part\n\n**QUOLL-13.** *Superseded by* FULL-1\n")
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.stub-shape")
+
+        new, old, plan = self.split_fixture("split-missing-stub")
+        without_stub = self.plan(old.parent, self.split_plan(include_stub=False))
+        self.assert_rule(self.workspace_findings(new, old, without_stub), "lifetime.stub-unplanned")
+
+        new, old, plan = self.split_fixture("split-forged-formerly")
+        self.write(new / "profile_base", "profile_base.decisions.md", "**BASE-1. Base boundary**\n*Formerly* QUOLL-99, in part\n")
+        findings = self.workspace_findings(new, old, plan)
+        self.assert_rule(findings, "lifetime.successor-formerly")
+        self.assert_rule(findings, "lifetime.formerly-forged")
+
+        new, old, plan = self.split_fixture("split-stale-successor")
+        self.package(old, "language", decisions={"language.decisions.md": "**QUOLL-13. Original composition**\n\n**QUOLL-14. Already committed**\n"}, pid=self.LANGUAGE)
+        self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.successor-stale", 2)
 
 
 if __name__ == "__main__":

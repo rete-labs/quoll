@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from quollcheck import _opener, _view_blocks  # noqa: E402
+from quollcheck import _opener, _view_blocks, require_current_package_edition  # noqa: E402
 
 WIDTH = 100
 
@@ -292,6 +292,11 @@ def main(arguments: list[str]) -> int:
     root = Path(arguments[0])
     if not root.is_dir():
         print(f"fmt.py: not a directory: {root}", file=sys.stderr)
+        return 2
+    try:
+        require_current_package_edition(root)
+    except ValueError as error:
+        print(f"fmt.py: {error}", file=sys.stderr)
         return 2
 
     changed = 0

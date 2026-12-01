@@ -4,7 +4,7 @@ Your one goal is the correctness and consistency of a package's headers and deci
 
 ## You read
 
-What your prompt names, and nothing else. Always: the current ratified decisions, as an inputs file; the package as it stands; [`writing.md`](writing.md); and the definition's [grammar](../../../../language/grammar/grammar.h.md), [model](../../../../language/model/model.h.md) and [principles](../../../../language/principles/principles.h.md). Where your work needs them, its [layout](../../../../language/layout/layout.h.md) and [source](../../../../language/source/source.h.md). If you need another file, name it in your report instead of reading it.
+What your prompt names, and nothing else. Always: the current ratified decisions, as an inputs file; the package as it stands; [`writing.md`](writing.md); and the actual current definition files the prompt names for grammar, consumer ontology and workflow, and principles. Where the work needs them, the prompt also names the current storage, notation, and canonical-realization files. The prompt supplies a bounded delta sheet distinguishing current semantics from ratified changes. A sketch or ad hoc notation guide is never a substitute for these inputs. If you need another file, name it in your report instead of reading it.
 
 ## You write
 
@@ -39,6 +39,7 @@ Findings come back to you from the header reviewer against frozen round inputs. 
 - for each verdict of the inputs, the entries and items it became, and anything you dropped, with why;
 - the target contracts and their declared consumers, including an explicit empty set where there are none;
 - what you left for other modules, item by item, and changes other modules need;
+- the preservation result for baseline statements, rules, open items, and active decisions touched by the chunk;
 - every missing dependency or join escalated, with the work it blocks;
 - the checks run, their baseline, decision-lifetime and closed-change results, and every diagnostic rejected as a non-finding with why;
 - every question that needs the person's decision, each with its options and your lean.

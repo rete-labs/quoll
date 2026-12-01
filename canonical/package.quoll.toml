@@ -1,0 +1,4 @@
+id = "pkg:quoll/rete-labs.ru/quoll/canonical"
+edition = "0.7.0"
+description = "The canonical Quoll profile, storage and notation."
+dependencies = ["pkg:quoll/rete-labs.ru/quoll/profile_base@v0.7.0", "pkg:quoll/rete-labs.ru/quoll/profile_full@v0.7.0"]
