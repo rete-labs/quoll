@@ -1,4 +1,4 @@
-id = "pkg:quoll/rete-labs.ru/quoll/std"
+id = "pkg:quoll/quoll-lang.org/quoll/std"
 edition = "0.7.0"
 description = "The core library for packages written in Quoll."
 dependencies = []

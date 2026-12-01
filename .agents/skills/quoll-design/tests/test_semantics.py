@@ -1553,7 +1553,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
             "semantics/design.h.md": "## Structure\n```\n  module    unit\n  interface  contract\n  item       meaning\n  uses       relation\n```\n",
             "provider/api.h.md": '+++\nkind = "provider"\n"module lead" = true\n+++\n## Structure\n```\n  run    contract\n```\n',
             "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["provider.api"]\n+++\n## Structure\n```\n  impl [provider.api]:\n    run    [provider.api.run]\n```\n',
-        }, modules=("semantics", "provider", "consumer"), pid="pkg:quoll/rete-labs.ru/quoll/language")
+        }, modules=("semantics", "provider", "consumer"), pid="pkg:quoll/quoll-lang.org/quoll/language")
         findings = self.findings(package)
         self.assert_rule(findings, "semantic.uses", 1)
         self.assertIn("undeclared provider", next(finding.detail for finding in findings if finding.rule == "semantic.uses"))
@@ -2210,10 +2210,10 @@ class AliasCase(PackageFixtures, unittest.TestCase):
 
 
 class FinalAliasMigrationCase(PackageFixtures, unittest.TestCase):
-    BASE = "pkg:quoll/rete-labs.ru/quoll/profile_base"
-    FULL = "pkg:quoll/rete-labs.ru/quoll/profile_full"
-    LANGUAGE = "pkg:quoll/rete-labs.ru/quoll/language"
-    CANONICAL = "pkg:quoll/rete-labs.ru/quoll/canonical"
+    BASE = "pkg:quoll/quoll-lang.org/quoll/profile_base"
+    FULL = "pkg:quoll/quoll-lang.org/quoll/profile_full"
+    LANGUAGE = "pkg:quoll/quoll-lang.org/quoll/language"
+    CANONICAL = "pkg:quoll/quoll-lang.org/quoll/canonical"
     FINAL_TARGETS = {
         "edition:0.7.0:semantics.graph.workspace",
         "edition:0.7.0:semantics.graph.package",
@@ -2228,7 +2228,7 @@ class FinalAliasMigrationCase(PackageFixtures, unittest.TestCase):
         for name, pid in (
             ("language", self.LANGUAGE),
             ("canonical", self.CANONICAL),
-            ("std", "pkg:quoll/rete-labs.ru/quoll/std"),
+            ("std", "pkg:quoll/quoll-lang.org/quoll/std"),
         ):
             with self.subTest(name=name):
                 package = self.make({
@@ -2551,7 +2551,7 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
             "model/kernel.h.md": "## Structure\n```\n  uses      relation\n  interface  contract\n```\n",
             "semantics/design.h.md": "## Structure\n```\n  module    edition item\n```\n",
             "other/other.h.md": "## Structure\n```\n  open    [module]\n```\n",
-        }, modules=("semantics", "model", "other"), pid="pkg:quoll/rete-labs.ru/quoll/language")
+        }, modules=("semantics", "model", "other"), pid="pkg:quoll/quoll-lang.org/quoll/language")
         findings = self.findings(package)
         self.assertNotIn("semantic.public-closure", {finding.rule for finding in findings})
         self.assertNotIn("semantic.uses", {finding.rule for finding in findings})
@@ -2561,7 +2561,7 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
             "model/model.h.md": "Model.\n",
             "semantics/design.h.md": "## Structure\n```\n  module    [other.open]\n```\n",
             "other/other.h.md": "## Structure\n```\n  open    [module]\n```\n",
-        }, modules=("semantics", "other"), pid="pkg:quoll/rete-labs.ru/quoll/language")
+        }, modules=("semantics", "other"), pid="pkg:quoll/quoll-lang.org/quoll/language")
         self.assert_rule(self.findings(package), "semantic.definition-cycle", 2)
 
     def test_old_current_and_baseline_editions_are_rejected_without_old_semantics(self) -> None:
@@ -2974,7 +2974,7 @@ class DecisionStatementCase(PackageFixtures, unittest.TestCase):
                 ),
             },
             modules=("semantics", "model", "other"),
-            pid="pkg:quoll/rete-labs.ru/quoll/language",
+            pid="pkg:quoll/quoll-lang.org/quoll/language",
         )
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
         negative = next(

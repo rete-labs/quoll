@@ -363,9 +363,9 @@ class LifetimeCase(PackageFixtures, unittest.TestCase):
 
 
 class WorkspacePlanFixtures(PackageFixtures):
-    LANGUAGE = "pkg:quoll/rete-labs.ru/quoll/language"
-    CANONICAL = "pkg:quoll/rete-labs.ru/quoll/canonical"
-    STD = "pkg:quoll/rete-labs.ru/quoll/std"
+    LANGUAGE = "pkg:quoll/quoll-lang.org/quoll/language"
+    CANONICAL = "pkg:quoll/quoll-lang.org/quoll/canonical"
+    STD = "pkg:quoll/quoll-lang.org/quoll/std"
 
     def package(
         self,
@@ -440,7 +440,7 @@ class PlannedLifetimeCase(WorkspacePlanFixtures, unittest.TestCase):
             old = "MODEL-1"
             kind = "whole"
             complete = true
-            successors = [{ id = "SOURCE-29", package = "pkg:quoll/rete-labs.ru/quoll/canonical", module = "" }]
+            successors = [{ id = "SOURCE-29", package = "pkg:quoll/quoll-lang.org/quoll/canonical", module = "" }]
         ''')
         self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, plan)])
 
@@ -760,7 +760,7 @@ class PlannedLifetimeCase(WorkspacePlanFixtures, unittest.TestCase):
             "semantics/semantics.decisions.md": "**MODEL-47. Edition**\n*Formerly* MODEL-19, in part\n",
         }, pid=self.LANGUAGE)
         self.package(new, "canonical", pid=self.CANONICAL)
-        successors = 'successors = [{ id = "MODEL-47", package = "pkg:quoll/rete-labs.ru/quoll/language", module = "semantics" }, { id = "SOURCE-24", package = "pkg:quoll/rete-labs.ru/quoll/canonical", module = "" }]'
+        successors = 'successors = [{ id = "MODEL-47", package = "pkg:quoll/quoll-lang.org/quoll/language", module = "semantics" }, { id = "SOURCE-24", package = "pkg:quoll/quoll-lang.org/quoll/canonical", module = "" }]'
         incomplete = self.plan(case, f'version = 1\n[[move]]\nold = "MODEL-19"\nkind = "split"\ncomplete = false\n{successors}\n')
         self.assertEqual([], [str(finding) for finding in self.workspace_findings(new, old, incomplete)])
         complete = self.plan(case, f'version = 1\n[[move]]\nold = "MODEL-19"\nkind = "split"\ncomplete = true\n{successors}\n')
