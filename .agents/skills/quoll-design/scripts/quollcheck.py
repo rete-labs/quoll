@@ -2159,22 +2159,29 @@ class _SemanticResolver:
         model: "_SemanticModel | None" = None,
     ) -> _SemanticResolution:
         model = model or self.model
-        exposures = [
-            exposure
-            for exposure in model.exposures_by_module.get(module.path, [])
-            if len(exposure.key) <= len(parts) and tuple(parts[: len(exposure.key)]) == exposure.key
-        ]
-        if not exposures:
+        candidates: list[tuple[_SemanticExposure, list[str], bool]] = []
+        for exposure in model.exposures_by_module.get(module.path, []):
+            if len(exposure.key) <= len(parts) and tuple(parts[: len(exposure.key)]) == exposure.key:
+                candidates.append((exposure, parts[len(exposure.key) :], False))
+            if parts and parts[0] != "default" and exposure.key == ("default",):
+                candidates.append((exposure, parts, True))
+        if not candidates:
             return _SemanticResolution(status="unresolved", detail="no exposure bears this path")
-        resolutions: list[_SemanticResolution] = []
-        for exposure in exposures:
+        resolutions: list[tuple[_SemanticResolution, bool]] = []
+        for exposure, rest, collapsed in candidates:
             resolution = self.checker._resolve_exposure(exposure)
             if self.checker._exposure_resolving and self.checker._exposure_resolving[-1] is not exposure:
                 self.checker._exposure_resolving[-1].dependencies.add(exposure)
             if resolution.status != "ok" or len(resolution.targets) != 1:
-                resolutions.append(resolution)
+                resolutions.append((resolution, collapsed))
                 continue
             target = resolution.targets[0]
+            if collapsed and (
+                target.kind != "interface"
+                or target.interface is None
+                or not target.interface.default
+            ):
+                continue
             provenance = (
                 exposure
                 if target.package is model.package
@@ -2187,13 +2194,13 @@ class _SemanticResolver:
                 exposure_chain=(exposure, *target.exposure_chain),
             )
             if not external and module is self.module and not self._visible(target, True, False):
-                resolutions.append(
-                    _SemanticResolution(status="sight", detail="exposure target is outside the author's sight")
-                )
+                resolutions.append((
+                    _SemanticResolution(status="sight", detail="exposure target is outside the author's sight"),
+                    collapsed,
+                ))
                 continue
-            rest = parts[len(exposure.key) :]
             if external and rest and target.kind == "module":
-                resolutions.append(self._module_continuation(target, rest, dependency=True))
+                resolutions.append((self._module_continuation(target, rest, dependency=True), collapsed))
                 continue
             continued = self._continue(target, rest)
             if continued.status == "ok":
@@ -2208,8 +2215,17 @@ class _SemanticResolver:
                         for candidate in continued.targets
                     ]
                 )
-            resolutions.append(continued)
-        return self._merge(*resolutions)
+            resolutions.append((continued, collapsed))
+        if (
+            len({collapsed for _resolution, collapsed in resolutions}) > 1
+            and any(resolution.status == "ok" for resolution, _collapsed in resolutions)
+            and any(resolution.status == "ambiguous" for resolution, _collapsed in resolutions)
+        ):
+            return _SemanticResolution(
+                status="ambiguous",
+                detail="direct and collapsed paths identify multiple targets without precedence",
+            )
+        return self._merge(*(resolution for resolution, _collapsed in resolutions))
 
     def _interface_target(self, interface: _SemanticInterface) -> _SemanticTarget:
         return _SemanticTarget(
@@ -3105,10 +3121,13 @@ class _SemanticChecker:
                     ))
                 elif target.kind == "interface" and target.interface is not None:
                     for item in model.interface_items(target.interface):
-                        item_path = f"{path}.{item.name}"
-                        paths.setdefault((id(namespace), namespace_root, item_path), []).append(
-                            (exposure, item, model.package)
-                        )
+                        item_paths = [f"{path}.{item.name}"]
+                        if exposure.key == ("default",) and target.interface.default:
+                            item_paths.append(f"{prefix}.{item.name}" if prefix else item.name)
+                        for item_path in item_paths:
+                            paths.setdefault((id(namespace), namespace_root, item_path), []).append(
+                                (exposure, item, model.package)
+                            )
         for (_package_id, _namespace_root, path), declarations in paths.items():
             distinct = {self._target_key(target) for _, target, _ in declarations}
             if len(distinct) < 2:

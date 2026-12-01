@@ -170,6 +170,28 @@ class PackageFixtures:
         if count is not None:
             self.assertEqual(count, len(matching), [str(finding) for finding in findings])
 
+    def target_sites(self, package: Package, *dependencies: Package):
+        evidence = dependent_site_evidence(package, dependencies)
+        targets: dict[str, set[str]] = {}
+        for site in evidence.sites:
+            targets.setdefault(site.reference, set()).add(site.target)
+        return evidence, targets
+
+    def assert_same_site_targets(
+        self,
+        package: Package,
+        collapsed: str,
+        explicit: str,
+        *dependencies: Package,
+    ) -> set[str]:
+        evidence, targets = self.target_sites(package, *dependencies)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertIn(collapsed, targets)
+        self.assertIn(explicit, targets)
+        self.assertTrue(targets[collapsed])
+        self.assertEqual(targets[explicit], targets[collapsed])
+        return targets[collapsed]
+
 
 class ResolutionCase(PackageFixtures, unittest.TestCase):
     def test_valid_local_included_body_decision_and_restored_text(self) -> None:
@@ -471,6 +493,126 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
             ("demo.h.md", "model/kernel.h.md"),
             public_reading(package).paths,
         )
+
+    def test_collapsed_default_items_preserve_current_package_identity(self) -> None:
+        package = self.make(
+            {
+                "demo.h.md": """\
+                    +++
+                    includes = ["base"]
+                    [exposes]
+                    default = "default"
+                    again = "default"
+                    +++
+                    Root.
+                    ## Structure
+                    ```
+                      open    direct
+                    ```
+                    """,
+                "base.h.md": '+++\nincludes = ["deep"]\n+++\n## Structure\n```\n  inherited    included\n```\n',
+                "deep.h.md": "## Structure\n```\n  transitive    transitive\n```\n",
+                "inspect.private.h.md": """\
+                    Collapsed [demo.open], [demo.inherited], and [demo.transitive].
+                    Explicit [demo.default.open], [demo.default.inherited], and [demo.default.transitive].
+                    Repeated [demo.again.open]; interface [demo.default].
+                    """,
+            },
+            modules=(),
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        for item in ("open", "inherited", "transitive"):
+            with self.subTest(item=item):
+                targets = self.assert_same_site_targets(
+                    package, f"demo.{item}", f"demo.default.{item}"
+                )
+                self.assertTrue(all(":item:" in target for target in targets))
+        _evidence, targets = self.target_sites(package)
+        self.assertEqual(targets["demo.default.open"], targets["demo.again.open"])
+        self.assertEqual(1, len(targets["demo.default"]))
+        self.assertTrue(all(":interface:" in target for target in targets["demo.default"]))
+        self.assertNotEqual(targets["demo.default"], targets["demo.default.open"])
+
+    def test_composed_default_exposure_collapses_at_the_nested_module(self) -> None:
+        package = self.make(
+            {
+                "demo.h.md": '+++\n[exposes]\ndefault = "branch.default"\n+++\nRoot.\n',
+                "branch/branch.h.md": '## Structure\n```\n  open    nested\n```\n',
+                "inspect.private.h.md": "Collapsed [demo.open]; explicit [demo.default.open]; interface [demo.default].\n",
+            },
+            modules=("branch",),
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        targets = self.assert_same_site_targets(
+            package, "demo.open", "demo.default.open"
+        )
+        self.assertTrue(all(":item:branch:branch:open" in target for target in targets))
+        _evidence, sites = self.target_sites(package)
+        self.assertTrue(all(":interface:branch:branch" in target for target in sites["demo.default"]))
+
+    def test_collapsed_default_unknown_item_does_not_invent_a_target(self) -> None:
+        package = self.make(
+            {
+                "demo.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  open    public\n```\n',
+                "inspect.private.h.md": "Unknown [demo.missing] and [demo.default.missing].\n",
+            },
+            modules=(),
+        )
+        findings = self.findings(package)
+        self.assert_rule(findings, "semantic.resolved", 2)
+        self.assertEqual(
+            {"demo.missing", "demo.default.missing"},
+            {finding.subject for finding in findings},
+        )
+        evidence, targets = self.target_sites(package)
+        self.assertFalse(evidence.complete)
+        self.assertNotIn("demo.missing", targets)
+        self.assertNotIn("demo.default.missing", targets)
+
+    def test_collapsed_default_item_collision_stays_ambiguous(self) -> None:
+        package = self.make(
+            {
+                "demo.h.md": '+++\n[exposes]\ndefault = "default"\nthing = "api"\n+++\n## Structure\n```\n  thing    default item\n```\n',
+                "api.h.md": "Named interface.\n",
+                "inspect.private.h.md": "Collapsed [demo.thing]; explicit [demo.default.thing].\n",
+            },
+            modules=(),
+        )
+        findings = self.findings(package)
+        self.assert_rule(findings, "semantic.exposure-unique", 2)
+        self.assert_rule(findings, "semantic.ambiguous", 1)
+        self.assertNotIn("semantic.resolved", {finding.rule for finding in findings})
+        evidence, targets = self.target_sites(package)
+        self.assertFalse(evidence.complete)
+        self.assertNotIn("demo.thing", targets)
+        self.assertEqual(1, len(targets["demo.default.thing"]))
+        self.assertTrue(all(":item:" in target for target in targets["demo.default.thing"]))
+
+    def test_collapsed_direct_success_does_not_hide_included_item_ambiguity(self) -> None:
+        package = self.make(
+            {
+                "demo.h.md": '+++\nincludes = ["one", "two"]\n[exposes]\ndefault = "default"\nthing = "api"\n+++\nRoot.\n',
+                "one.h.md": "## Structure\n```\n  thing    first included item\n```\n",
+                "two.h.md": "## Structure\n```\n  thing    second included item\n```\n",
+                "api.h.md": "Directly exposed interface.\n",
+                "inspect.private.h.md": "Collapsed [demo.thing]; explicit [demo.default.thing]; direct interface [api].\n",
+            },
+            modules=(),
+        )
+        findings = self.findings(package)
+        self.assert_rule(findings, "semantic.ambiguous", 2)
+        self.assertEqual(
+            {"demo.thing", "demo.default.thing"},
+            {finding.subject for finding in findings if finding.rule == "semantic.ambiguous"},
+        )
+        self.assert_rule(findings, "semantic.exposure-unique", 3)
+        self.assert_rule(findings, "semantic.unique-names", 1)
+        evidence, targets = self.target_sites(package)
+        self.assertFalse(evidence.complete)
+        self.assertNotIn("demo.thing", targets)
+        self.assertNotIn("demo.default.thing", targets)
+        self.assertEqual(1, len(targets["api"]))
+        self.assertTrue(all(":interface::api" in target for target in targets["api"]))
 
     def test_dependency_paths_follow_only_the_same_public_exposures(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -1564,12 +1706,13 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
         })
         package = self.make({
             "demo.h.md": '+++\nkind = "consumer"\nimplements = ["external.default"]\n[exposes]\ndefault = "default"\ninspect = "inspect"\n+++\n## Structure\n```\n  impl [external.default]:\n    open    mapping\n```\n',
-            "inspect.h.md": '+++\nkind = "consumer"\n+++\nA public pair [demo.default.open].\n',
+            "inspect.h.md": '+++\nkind = "consumer"\n+++\nA public pair [demo.default.open], also collapsed as [demo.open].\n',
         }, modules=(), dependencies=["pkg:quoll/example.com/external@v1.0.0"])
         self.assertEqual([], [str(finding) for finding in self.findings(package, dependency)])
         self.assertEqual(("demo.h.md", "inspect.h.md", "external.h.md"), public_reading(package, [dependency]).paths)
-        evidence = dependent_site_evidence(package, [dependency])
-        targets = {site.target for site in evidence.sites if site.reference == "demo.default.open"}
+        targets = self.assert_same_site_targets(
+            package, "demo.open", "demo.default.open", dependency
+        )
         self.assertEqual({
             f"{PID}:item::demo:open",
             "pkg:quoll/example.com/external:item::external:open",
@@ -1807,6 +1950,53 @@ class AliasCase(PackageFixtures, unittest.TestCase):
             dependencies=["pkg:quoll/example.com/external@v1.0.0"],
         )
         self.assertEqual([], [str(finding) for finding in self.findings(package, dependency)])
+
+    def test_collapsed_default_dependency_aliases_and_use_preserve_identity(self) -> None:
+        dependency = self.dependency("external")
+        package = self.make(
+            {
+                "mod/mod.h.md": """\
+                    +++
+                    [aliases]
+                    explicit = "external.default.open"
+                    collapsed = "external.open"
+                    [use]
+                    "external" = ["open"]
+                    +++
+                    Public [external.open], [external.default.open], [collapsed], [explicit], and [open].
+                    """
+            },
+            dependencies=["pkg:quoll/example.com/external@v1.0.0"],
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package, dependency)])
+        targets = self.assert_same_site_targets(
+            package, "external.open", "external.default.open", dependency
+        )
+        _evidence, sites = self.target_sites(package, dependency)
+        for alias in ("collapsed", "explicit", "open"):
+            self.assertEqual(targets, sites[alias])
+
+    def test_workspace_collapsed_default_aliases_and_use_preserve_identity(self) -> None:
+        package = self.workspace("""\
+            +++
+            [aliases]
+            explicit = "member.default.open"
+            [use]
+            "member" = ["open"]
+            +++
+            **W-1. Collapsed public item**
+            *Because* [member.open], [member.default.open], [open], and [explicit] identify one item, while [member.default] identifies its interface.
+            """)
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        targets = self.assert_same_site_targets(
+            package, "member.open", "member.default.open"
+        )
+        _evidence, sites = self.target_sites(package)
+        for alias in ("open", "explicit"):
+            self.assertEqual(targets, sites[alias])
+        self.assertEqual(1, len(sites["member.default"]))
+        self.assertTrue(all(":interface:" in target for target in sites["member.default"]))
+        self.assertNotEqual(targets, sites["member.default"])
 
     def test_invalid_alias_and_dependency_continuation(self) -> None:
         dependency = self.dependency("external")
