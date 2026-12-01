@@ -1,0 +1,233 @@
++++
+prelude = ["workspace", "package", "module", "interface", "item", "decision", "uses"]
++++
+**MODEL-52. State design and publication in the language's terms alone, holding their meaning apart from concrete notation.**
+*Stated by* [semantics.design.meaning alone] and [semantics.graph.abstract publication].
+*Because* common structural, publication and contract meanings can serve different sources without imposing files, rich [semantics.rich.view]s or publication on every one.
+*Because* publication [profile_base.foundation.identity], exact state and source integrity are meanings a consumer relies on rather than file syntax.
+*Accepting* every design rule standing abstract, with breaches placed by whatever reads a concrete form.
+*Rejected* a second native ontology; and publication terms reduced to one manifest or [semantics.graph.lock] syntax.
+*Formerly* MODEL-1
+
+**MODEL-53. Keep the representation-neutral [package], [module], [interface], [item] and [decision] ontology distinct, and let a [package] play a [semantics.graph.role].**
+*Stated by* [package], [module], [interface], [item], [semantics.design.implementation], [semantics.design.provider realization], [decision] and [semantics.graph.role].
+*Because* each answers a different question: what is published and trusted, what boundary a design owns, what may be relied on, what is stated, and why it is so.
+*Because* an [interface] shows what may be relied on apart from any [semantics.design.body]; each consumer [interface] has exactly one explicit self or owning-body [semantics.design.implementation], while several [semantics.design.provider realization]s may stand behind one provider capability, each checked against what none of them wrote.
+*Because* a [package]'s publication and trust bounds differ from a [module]'s design boundary, while [module]s compose within one design and see one another by [semantics.design.sight].
+*Because* [decision]s kept apart from [item]s keep stable history IDs out of every [interface]'s named [item] space, while citations from outside a [package] keep landing on the same [decision].
+*Because* library, framework and system are each a [semantics.graph.role], needing no material type of their own.
+*Accepting* five familiar ontology words and [semantics.reference.reference]s changing with what they rename.
+*Rejected* one undifferentiated type; omitting [package]s or putting [decision]s among [interface] [item]s; a programming language's construct inventory as the common ontology; connectors and ports as core types; and durable readable names plus history IDs for every [item].
+*Formerly* MODEL-2, in part
+
+**MODEL-3.** *Superseded by* MODEL-44
+
+**MODEL-54. State a [semantics.rich.full interface] apart from every [semantics.design.body], declare each [interface] as consumer or provider, permit consumer-to-provider implementing and same-kind inclusion, and bound both by declared [semantics.design.sight].**
+*Stated by* [semantics.rich.full interface], [interface], [module], [semantics.design.body], [semantics.design.implementation], [semantics.design.provider realization], [semantics.design.implementable], [semantics.design.includable] and [semantics.design.sight].
+*Because* users then read what they may rely on alone, while one explicit self or owning-body [semantics.design.implementation] is checked against what its consumer [interface] states and several [semantics.design.provider realization]s remain available to provider capabilities.
+*Because* promises and freedoms keep an implementation's unnoticed choices from becoming public commitments, and a consumer [interface]'s one intrinsic [semantics.design.implementation] is explicit rather than incidental.
+*Because* naming the intended consumer or provider relationship makes legal realization explicit without treating an [interface]'s incidental lack of an [semantics.design.implementation] as abstraction.
+*Because* unchanged whole-interface composition and realization mappings answer different needs, so inclusion remains within one kind while a consumer [interface] implements provider contracts.
+*Because* inclusion cannot hand users what the providing [module]'s [semantics.design.sight] withholds.
+*Accepting* contract and [semantics.design.body] statements serving different purposes, larger [interface]s with smaller [semantics.design.body]s, mapping evidence of explicitly varying quality while every required provider obligation remains implemented in full, and explicit kind migration of every existing [interface].
+*Rejected* public [item]s marked within a [semantics.design.body]; native symbols treated as the whole contract; a permanent duplicate header for every native [interface]; abstract/concrete declarations describing implementation state rather than intended relationship; provider-to-provider implementing; and cross-kind inclusion.
+*Formerly* MODEL-5
+
+**MODEL-7.** *Superseded by* MODEL-65
+
+**MODEL-55. Name no kind of material beside the core ontology, a [semantics.rich.full interface] being what is required of whatever implements it.**
+*Stated by* [semantics.rich.full interface] and [semantics.design.body].
+*Because* position already says what another kind would: an [interface] faces its users, so root [interface]s state what is required of the whole system, and a [semantics.design.body] is a design; another kind would classify the same statements twice.
+*Because* the core then names no domain and stays small.
+*Accepting* that nothing says requirement, so a reader learns that root [interface]s are the system's requirements and that an unowned requirement belongs in a root [interface] or its private one.
+*Rejected* distinct requirement, specification, design and guide material kinds where position tells them apart; requirements stated apart from root [interface]s, which restate them; and a guide people write taken as generation input, resting code on generated prose.
+*Formerly* MODEL-8
+
+**MODEL-56. Read actual [uses] from [semantics.reference.reference]s within [semantics.design.sight], and keep an [interface] independent of whatever implements or uses it and of [decision]s.**
+*Stated by* [uses], [semantics.reference.resolved], [semantics.design.independent] and [semantics.decisions.decision authority].
+*Because* a list of [uses] beside [semantics.reference.reference]s would state twice what they say, two copies needing a check to stay equal.
+*Because* an [interface] stands apart from what implements it, so speaking of an implementation ties it to one and speaking of a user ties it to one user, while its own items say what its rules need.
+*Because* an [interface] also stands apart from [decision]s explaining it, so a public contract cannot depend on private rationale or form a mutual reliance with the [decision] that names it.
+*Because* a [decision]'s reasons name what its [module] sees, so a choice argued from a parent's perspective is the parent's.
+*Accepting* that a [decision]'s reasons cannot name its [module]'s users, even where they are why, and speak of what it provides instead.
+*Revisit* a term for whatever implements an [interface] when a rule must speak of that as a whole.
+*Rejected* words left free while [semantics.design.sight] binds [semantics.reference.reference]s alone; a separately declared [uses] list duplicating [semantics.reference.reference]s; and binding at design time what serves each used [interface], which operational realization owns.
+*Formerly* MODEL-10
+
+**MODEL-57. Resolve every [semantics.reference.reference] by one rule for internal and external readers, with contextual shortest-unambiguous designations and explicit public [semantics.graph.exposure] paths across [package] bounds.**
+*Stated by* [semantics.reference.reference], [semantics.graph.exposure], [semantics.graph.public reference], [semantics.reference.resolved], [semantics.graph.dependency] and [semantics.graph.package names].
+*Because* what a designation denotes stays fixed wherever it is read, while [semantics.design.sight] separately determines what an author may write.
+*Because* shortest unambiguous designations remain contextual, so shared [semantics.reference.resolved] requires neither universally longest paths nor facade precedence; ambiguity fails instead.
+*Because* a [semantics.design.pair]'s two halves are one logical [profile_base.foundation.target] seen as promise and realization, so a designation may rest on both jointly while an [interface] path names the promise alone.
+*Because* an explicit public alias and its [profile_base.foundation.target]'s internal [profile_base.foundation.identity] denote one interface through distinct [semantics.reference.reference]s without exposing private structure or traversing a [semantics.graph.dependency]'s private [semantics.decisions.module tree]; a [package] name is not a removable prefix.
+*Because* an exact published address preserves a [profile_base.foundation.target]'s meaning while coordinated [workspace] members can revise at-head [semantics.reference.reference]s together, and independent renames supply no basis for inferring logical [profile_base.foundation.identity].
+*Accepting* qualification or distinguishing names where public names collide, explicit errors for ambiguous short forms, and upgrades revisiting broken or redirected [semantics.reference.reference]s.
+*Rejected* context-dependent [profile_base.foundation.target] selection, separate internal and external [semantics.reference.reference] meanings, facade or module-first precedence, removable [package] qualification, inferred public paths through private [module]s, durable IDs for every [item], inferred [profile_base.foundation.identity] across independent renames, storage paths or symbols as the universal public address, and mandatory full global designations at every use.
+*Formerly* MODEL-11, in part
+
+**MODEL-58. Let a [module], the root among them, provide one [semantics.design.default interface], explicitly self- or owning-body-implemented, with every body-implemented default named in that [semantics.design.body]'s implements list.**
+*Stated by* [semantics.design.default interface], [semantics.design.implementation], [semantics.design.implemented] and [semantics.design.defaults].
+*Because* a [module]'s main [interface] is then named briefly where it is used, while the [module] stays the namespace.
+*Because* reserving `default` for that face gives it one invariant semantic role without making the [module] and its [interface] one thing.
+*Because* an action-free consumer default can keep its own promises through self [semantics.design.implementation] without an artificial [semantics.design.body].
+*Because* an owning [module] may keep its consumer default through an explicit [semantics.design.body] relation without inventing an external realization or nonempty implementation statements.
+*Accepting* the reserved name `default` and an explicit `implements = ["default"]` declaration wherever an owning [semantics.design.body] implements its consumer default.
+*Rejected* no [interface] named for its [module]; a [module]'s name standing for both [module] and [semantics.design.default interface]; a mark only one of them needs; a root with no default whose main [interface] would repeat the [package] name; and forbidding an owning [module]'s implementation of its consumer default.
+*Formerly* MODEL-12
+
+**MODEL-59. Permit an explicit optional [semantics.design.pair] between an [interface] promise and the [semantics.design.body] or public consumer-interface [item] carrying it out, leaving any promise free to stay unpaired.**
+*Stated by* [semantics.design.pair], [semantics.design.body] and [semantics.design.paired].
+*Because* an [interface] says what and a [semantics.design.body] says how, read side by side with nothing restated that could drift.
+*Because* public semantic realizations need direct mappings consumers can read, while ordinary software implementation keeps its private choices in a [semantics.design.body].
+*Because* a [semantics.design.pair] is stated rather than a coincidence of names or locations, so a mistaken relation is found instead of silently leaving a promise unpaired.
+*Because* many promises need no how beyond the [semantics.design.body]'s other [item]s, so pairing each would restate them.
+*Accepting* no mark for a forgotten promise and public [semantics.design.pair]s stating semantic mappings rather than executable implementation [semantics.design.body]s or generated output, without making [interface] realization the routine means of software production.
+*Rejected* pairing by name alone; every promise restated beside its how; prose beside [item]s that nobody maintains; every [item] paired; a list of deliberately unpaired [item]s; private-only realization mappings; and unrestricted [interface] realization as ordinary software production.
+*Formerly* MODEL-13, in part
+
+**MODEL-60. Keep a question open as a [semantics.rich.open question] promising only what it states as settled until a [decision] of its [module] answers it.**
+*Stated by* [semantics.rich.open question].
+*Because* a question shapes work before it is answered, letting a writer preserve the open future rather than commit to whatever is simplest.
+*Because* the question reaches exactly its readers by [semantics.design.sight], as any [item] does, and its answer is a [decision] like any other.
+*Because* a concrete form designed before its first use is designed blind, while a [package] silent on what it has settled would be inconsistent with the question.
+*Accepting* an [item] that promises nothing of what it keeps open until answered.
+*Rejected* no way to keep a question; questions marked as undecided or delegated by another mechanism; a question that stops work rather than shaping it; and writer procedure stated as [package] meaning.
+*Formerly* MODEL-15
+
+**MODEL-61. Let a [semantics.rich.label] bind nothing, any reader taking it as context.**
+*Stated by* [semantics.rich.label].
+*Because* the language's rules stand in [item]s, so a [semantics.rich.label] obliges nothing its [item] does not already say.
+*Because* a [semantics.rich.label] cannot be kept from agents, which read it as any reader does, so it binds nothing while anyone may take it as context.
+*Accepting* that an agent treating a [semantics.rich.label] as an instruction errs.
+*Rejected* marks with meanings the language gives, kinds by another name; and [semantics.rich.label]s for people alone, which agents read anyway.
+*Formerly* MODEL-16
+
+**MODEL-62. Hold a [decision]'s why in its [semantics.decisions.field]s, including optional [item], [interface] or [profile_base.foundation.unit] Stated by [semantics.reference.reference]s and unit-structure enactment.**
+*Stated by* [decision] and [semantics.decisions.field].
+*Because* named enacting [item]s or [profile_base.foundation.unit]s preserve traceability without artificial inventories, while a native or [workspace] [profile_base.foundation.unit]'s own structure can enact a choice with no separate [item] to cite.
+*Because* a [decision] a writer took alone is marked by the writer's role.
+*Because* a superseded [decision] points to its successor, and one that moved names its former ID.
+*Formerly* MODEL-17
+
+**MODEL-63. Let an action do only what its statement and the rules on it state.**
+*Stated by* [semantics.rich.stated effects].
+*Because* a [semantics.rich.full interface] states everything its users notice through it, so an effect its statements omit is one the action does not have, said once for every [package].
+*Rejected* each [interface] listing what its actions leave alone, a list without end; and an effect left for a [semantics.design.body] to decide, which its users would notice unstated.
+*Formerly* MODEL-18
+
+**MODEL-47. Name in each source [package] the [semantics.graph.edition] fixing its language terms and authoritative [semantics.graph.prelude binding] inventory, the definition's own [semantics.graph.edition] being its own [semantics.graph.version].**
+*Stated by* [semantics.graph.edition] and [semantics.graph.prelude binding].
+*Because* a reader then finds what the language's terms mean one step away, with the definition kept in one place.
+*Because* an [semantics.graph.edition] is needed once the language changes under [package]s written in it.
+*Because* the definition is the first [package] to use each term it adds, and an [semantics.graph.edition] has one meaning.
+*Accepting* that a newcomer meets terms defined in their own terms, that a reader for one edition is generated again for one that changes how [package]s are written, and that changing an authoritative binding's spelling or [profile_base.foundation.target] requires an [semantics.graph.edition] change.
+*Rejected* a glossary in every [package], a copy that drifts; terms on a rendered page alone while engineers read files; the definition written in the [semantics.graph.edition] before its own; and the [semantics.graph.edition] as one more [semantics.graph.dependency] while it decides how the rest is read.
+*Formerly* MODEL-19, in part
+
+**MODEL-89. Give the language [semantics.graph.edition] authority for exactly seven [semantics.graph.prelude binding]s, targeting [module], [interface], [item] and [uses], [workspace] and [package], and [decision].**
+*Stated by* [semantics.graph.edition] and [semantics.graph.prelude binding].
+*Because* the [semantics.graph.edition] fixes what source terms mean, so it owns their terminal semantic [profile_base.foundation.target]s while a representation applies neutral binding evidence mechanically without learning what those [profile_base.foundation.target]s mean.
+*Accepting* the seven terminal spellings and exact [profile_base.foundation.target]s stated by [semantics.graph.prelude binding], explicit [semantics.graph.edition] change for every spelling or [profile_base.foundation.target] change, and no ordinary [semantics.graph.dependency], [semantics.design.sight], [semantics.graph.exposure] or closure edge created by binding authority.
+*Rejected* canonical- or foundation-owned semantic [profile_base.foundation.target] inventories, which move consumer meaning into a realization or the deliberately smaller provider-facing core; and removal of the prelude, which adds repetitive qualification without improving authority or [semantics.reference.resolved].
+*Formerly* SOURCE-41, in part
+
+**MODEL-20.** *Superseded by* MODEL-64
+
+**MODEL-64. Keep a narrow unnamed [workspace] for maintenance and coordinated [semantics.graph.release], never a [package]'s semantic context, and let explicit supported substitution use member working trees for the same external [semantics.graph.dependency] declarations.**
+*Stated by* [workspace], [semantics.graph.dependency] and [semantics.graph.self-contained].
+*Because* a fetched [package] must remain independently readable and publishable without its originating [workspace], so no recorded [workspace] choice, inherited [semantics.graph.version], hidden location rewrite or workspace-only [semantics.graph.dependency] [profile_base.foundation.identity] may become part of its meaning.
+*Because* a [workspace] still coordinates [package]s maintained together, and its [decision]s can record membership and publication rationale over [package] wholes and exposed surfaces without entering [semantics.graph.package sight].
+*Because* one ecosystem-owned declaration serves both an outside consumer and local development when explicit membership lets supported tooling resolve the same [profile_base.foundation.identity] to a working tree at head.
+*Accepting* that at-head checks can differ from checks against declared [semantics.graph.release]s, so coordinated [semantics.graph.release]s recheck the exact selected set; that local substitution needs no [semantics.graph.lock] entry for the member's content; and that a [workspace]'s [decision]s cannot impose coding rules inside members.
+*Rejected* having no [workspace] for shared maintenance and coordinated publication, which leaves [package]s maintained together without that coordination [profile_base.foundation.unit]; arbitrary [workspace] choices or fixed policy [interface]s in [semantics.graph.package sight]; a [workspace]'s choices binding member meaning; hidden or workspace-internal location [semantics.graph.dependency]s; and requiring a [semantics.graph.release] before every cross-package development change.
+*Formerly* MODEL-27
+
+**MODEL-48. Give each [package] a stable ecosystem-owned [semantics.graph.package id] apart from every [semantics.graph.source locator], and retain ecosystem-owned authority over metadata, [semantics.graph.distribution] and exact content integrity.**
+*Stated by* [semantics.graph.package id], [semantics.graph.source locator], [semantics.graph.distribution] and [semantics.graph.dependency].
+*Because* standardized ecosystem [profile_base.foundation.identity]s are globally namespaced and stable across hosting moves, and a [package] needs no second [profile_base.foundation.identity] from another ecosystem.
+*Because* [profile_base.foundation.identity] independent of location permits the same declarations to serve direct location-based acquisition, later identity-based [semantics.graph.resolution] and mirrors without migration.
+*Because* ecosystem manifests and requirements already own their metadata, while exact content evidence provides consumer integrity without being mistaken for publisher authentication, global first-seen consistency or availability.
+*Accepting* heterogeneous ecosystem [profile_base.foundation.identity] forms, validation that delivered content has the expected [profile_base.foundation.identity], no mandatory built-in [profile_base.foundation.identity] resolver, and later signatures or transparency infrastructure binding the same [profile_base.foundation.identity], location and exact state.
+*Rejected* a single-ecosystem graph or metadata mirrors for other ecosystems; a hosting path as [profile_base.foundation.identity]; a mandatory registry or transparency service before its guarantees are operated; mandatory publisher signatures before key management is designed; and publication transformation that makes delivered content differ from the published [package].
+*Formerly* MODEL-23, in part
+
+**MODEL-49. Keep [semantics.graph.version] and [semantics.graph.release] representation-neutral, permitting coordinated shared-version publication while each ecosystem retains its own version and [semantics.graph.release] mechanics.**
+*Stated by* [semantics.graph.version] and [semantics.graph.release].
+*Because* a [semantics.graph.version] identifies the published state others select, while a [semantics.graph.release] is the publication event under the owning ecosystem's authority.
+*Because* coordinated [semantics.graph.release]s can share one version as an outcome without prescribing the tags, derivation, ordering or recovery algorithm by which an ecosystem publishes them.
+*Accepting* independent native [semantics.graph.version] and [semantics.graph.release] autonomy, untagged coordinated checks before publication, and exact states without a [semantics.graph.version] where an ecosystem identifies content another way.
+*Rejected* one ecosystem's [semantics.graph.version] spelling or [semantics.graph.release] algorithm imposed on every other; duplicating selected [semantics.graph.version] authority in unrelated metadata; and mandatory atomic publication across a coordinated set.
+*Formerly* MODEL-24, in part
+
+**MODEL-50. Keep [semantics.graph.dependency] [semantics.graph.selector]s ecosystem-owned and [semantics.graph.resolution] an exact-state outcome, with incompatible states able to coexist and every state change explicit.**
+*Stated by* [semantics.graph.selector], [semantics.graph.dependency] and [semantics.graph.resolution].
+*Because* requirements express what an ecosystem must interpret, while selected [profile_base.foundation.identity] and exact content are outcomes rather than requirement spellings.
+*Because* ecosystem resolvers reconcile their own requirements and remain authoritative, allowing incompatible states to coexist without imposing a common range language or selection algorithm.
+*Because* reproducible consumer state requires that ordinary reading never silently replace a selected exact state and that explicit updates name the state being changed.
+*Accepting* profile-specific requirement and selection forms, conflict diagnostics, potentially breaking explicit updates, and exact development or immutable content states remaining unchanged until explicitly updated.
+*Rejected* exact-version-only requirements as a universal rule; one common comparator language or newest/minimal selection preference; silent development-state replacement; source locations required in every declaration; and one ecosystem's [semantics.graph.selector] or [semantics.graph.resolution] algorithm imposed on another.
+*Formerly* MODEL-25, in part
+
+**MODEL-51. Preserve exact reproducible consumer state and content integrity, treating a [semantics.graph.lock] as optional ecosystem evidence rather than a universal requirement or competing resolver.**
+*Stated by* [semantics.graph.lock] and [semantics.graph.resolution].
+*Because* exact direct-and-transitive state makes ordinary checks reproducible independently of later publication, while explicit changes alone replace reviewed content.
+*Because* immutable revisions, vendored state or content digests can supply exactness in ecosystems without [semantics.graph.lock]s, and one ecosystem's evidence remains nonauthoritative for another's selection.
+*Because* content integrity detects moved, corrupted or substituted delivery without thereby proving publisher authenticity.
+*Accepting* lockfile merge conflicts and repeated transitive evidence across independent roots where [semantics.graph.lock]s exist, other exact-state evidence where they do not, and checking that fails rather than updating implicitly.
+*Rejected* one universal [workspace] [semantics.graph.lock] or resolver; recursive authority of a [semantics.graph.dependency]'s [semantics.graph.lock] over its consumer; location alone as exact content evidence; content digest as a replacement for every meaningful [semantics.graph.version] ordering; and one ecosystem's [semantics.graph.lock] replacing another's authority.
+*Formerly* MODEL-26, in part
+
+**MODEL-65. Keep rich [semantics.rich.view]s separate from structural meaning and retain Structure, Flow and Rules as the standard rich [semantics.rich.standard view]s.**
+*Stated by* [semantics.rich.view], [item], [semantics.rich.standard view] and [semantics.rich.direction].
+*Because* [semantics.reference.reference] and structural change semantics do not depend on the [semantics.rich.standard view]s, while rich domain statements need explicit kinds and shared semantics.
+*Because* a structural-only representation can supply [item]s without rich classifications, and a rich interpretation can classify them without changing their structural [profile_base.foundation.identity].
+*Because* generic tooling can preserve structural operations for an unknown rich [semantics.rich.view] while treating its rich statements as opaque, leaving richer checks to the interpretation declaring that [semantics.rich.view].
+*Because* [profile_full.design.view occurrence], [profile_full.design.view membership], [profile_full.design.direction evidence], [profile_full.design.open evidence] and [profile_full.design.label occurrence] supply neutral rich-source evidence, while [semantics.rich] alone interprets [semantics.rich.view] membership and rich meaning.
+*Accepting* opaque generic handling of unknown [semantics.rich.view]s, interpretation-specific rich checks, statements that fit more than one view placed by judgement, and no additional [semantics.rich.standard view] designed without consumers.
+*Revisit* a new [semantics.rich.standard view] only after deliberate evaluation against real consumers.
+*Rejected* the three [semantics.rich.standard view]s imposed on every representation; anonymous rich statements; unversioned per-package [semantics.rich.view] inventions; [decision]s as a fourth [semantics.rich.view]; and a native [semantics.rich.view] obligation for structural-only providers.
+*Formerly* MODEL-29
+
+**MODEL-66. Reuse implementing for [module] and consumer-interface realization, keep [semantics.graph.dependency] distinct from generated-from, binding, tracing and provenance, require selected operational backing for provider capabilities, and require target-appropriate [semantics.rich.conformance evidence] rather than inferring it from a relation.**
+*Stated by* [interface], [semantics.design.provider realization], [semantics.design.provider backed], [semantics.design.pair], [semantics.rich.conformance evidence] and [semantics.graph.dependency alone].
+*Because* implementing already states that a [module] or consumer [interface] keeps an [interface]'s promises, while [semantics.graph.dependency] grants [semantics.design.sight] and other relations retain their own roles.
+*Because* one promise-keeping relation serves private [module] implementation and public semantic realization, whose provider-contract context distinguishes it without a synonymous realizes relation.
+*Because* referring to a provider contract selects no [semantics.design.provider realization], while actual artifact-capability invocation requires one selected [semantics.design.provider realization] supplying that capability, identified by [profile_full.composition.capability selection], rather than runtime dispatch.
+*Accepting* representation-specific realization mappings and evidence, public [semantics.design.pair]s mapping provider obligations to consumer semantics, explicit provider selection rather than runtime dispatch, and no uniform evidence format or universal durable [item] [profile_base.foundation.identity].
+*Revisit* durable IDs or rename metadata only for selected externally cited anchors where versioned public addresses and at-head updates cannot preserve a required citation.
+*Rejected* new package-level realizes or conforms relations; a separate interface-realization relation beside implementing; realization, generated-from, binding, tracing or conformance inferred from [semantics.graph.dependency], provenance, derivation or link presence; specification-owned realization lists; and traceability by naming or duplicated text.
+*Formerly* MODEL-32, in part
+
+**MODEL-67. Keep one [decision] collection per composed [module] across representations, with Stated by and [profile_base.foundation.unit] authority distinguishing contract and delegated implementation choices.**
+*Stated by* [decision], [semantics.decisions.field], [semantics.decisions.decision authority] and [semantics.decisions.decision separation].
+*Because* [module] locality keeps reasons beside what changes without parallel documentation trees or a package-wide [decision] corpus.
+*Because* distinct [package]s retain separate homes and authority even where one is derived from another.
+*Accepting* representation-specific [decision] notation, [semantics.reference.reference] retargeting and moves with preserved IDs and history, and later [module] splits where ownership or lifecycles genuinely differ.
+*Revisit* the provisional authority distinction when native or temporary-projection work supplies a better [semantics.reference.reference] mechanism, without reopening module-local ownership by default.
+*Rejected* parallel collections by representation or level; one package-wide collection; and realized code retained without its accepted rationale or [semantics.rich.open question]s.
+*Formerly* MODEL-33, in part
+
+**MODEL-68. Make a [semantics.decisions.module tree] the composition and history holder for one [module] and all its parts, and let a [package] contain exactly one without a second history or decision-ID space.**
+*Stated by* [semantics.decisions.module tree] and [package].
+*Because* a tree's [module]s and [decision]s need one design and history holder without publication, while a [package] adds publication, [semantics.graph.version]s, trust and [semantics.graph.dependency]s to that same tree.
+*Because* one holder prevents publication semantics from duplicating design composition or fragmenting stable [decision] [profile_base.foundation.identity].
+*Accepting* a composition holder that adds no material type or parallel collection, with [package]s extending rather than duplicating it.
+*Rejected* each [module] as the whole tree's holder; mandatory [package]s for standalone trees; a second tree, history or decision-ID space in a [package]; and universal [package] non-nesting as part of composition [profile_base.foundation.identity].
+*Formerly* MODEL-43
+
+**MODEL-69. Make the root the [package] itself, publish only explicit root-reachable [semantics.graph.exposure]s of whole [interface]s, and close ordinary supplied [semantics.graph.public reference]s through exposed [item]s or public [semantics.graph.dependency]s.**
+*Stated by* [package], [semantics.graph.exposure], [interface], [semantics.graph.public reference], [semantics.graph.public closure], [semantics.graph.package names] and [semantics.graph.public unit].
+*Because* internal [profile_base.foundation.identity] and public accessibility answer different questions, and an explicit alias keeps a public contract stable while private hierarchy changes without copying the [profile_base.foundation.target].
+*Because* an [interface] is already the public contract boundary, so exposing it exposes all its [item]s coherently and admits no module-target, individual-item-target, same-unit-private or declaration-only exception for an ordinary [semantics.reference.reference].
+*Because* internal and package-qualified public addresses answer different naming needs, and keeping them distinct gives each complete designation one target for every reader without a removable [package] prefix or module-first precedence.
+*Because* root reachability distinguishes an intermediate re-export needed for [semantics.design.sight] from a deliberately published path, while one exposed [interface] may have several unique aliases and a [semantics.design.default interface]'s [item]s remain continuable through every legal alias.
+*Because* inclusion states unchanged whole-interface composition, whose included [item]s are direct [item]s of the including [interface] with no nested path or public alias.
+*Accepting* explicit [semantics.graph.exposure] declarations and intermediate re-exports, unique paths including every legal [item] continuation, explicit [semantics.graph.exposure] of a root default where its contracts require it, closure over declaration [profile_base.foundation.unit]s as well as contracts, implementing declarations excluded from ordinary [uses] and closure while public [semantics.design.pair]s' ordinary [semantics.reference.reference]s remain in closure, and migration away from flat facades.
+*Rejected* [module] or individual-item [semantics.graph.exposure]; same-unit-private and declaration-only closure exceptions; [package] qualification as a removable prefix; public internal paths by default; a central [semantics.graph.exposure] manifest apart from visibility declarations; one facade header per [semantics.graph.exposure]; facade or module-first precedence; and renaming includes to extends or composes.
+*Formerly* MODEL-45, in part
+
+**MODEL-44.** *Superseded by* MODEL-69
+
+**MODEL-28.** *Superseded by* QUOLL-13
+
+**MODEL-35.** *Superseded by* QUOLL-13

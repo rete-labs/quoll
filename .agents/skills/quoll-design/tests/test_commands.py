@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,11 @@ import unittest
 
 TEST_DIR = Path(__file__).resolve().parent
 SCRIPTS = TEST_DIR.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from quollcheck import check_workspace, load_package  # noqa: E402
+from ref_sites import exposure_changes, public_interface_spellings  # noqa: E402
+
 PID = "pkg:quoll/example.com/demo"
 
 
@@ -34,7 +40,7 @@ class CommandFixtures(unittest.TestCase):
         modules: tuple[str, ...] = ("mod",),
         dependencies: tuple[str, ...] = (),
         name: str = "demo",
-        edition: str = "0.6.0",
+        edition: str = "0.7.0",
     ) -> Path:
         package_id = PID if name == "demo" else f"pkg:quoll/example.com/{name}"
         dependency_text = ", ".join(f'"{dependency}"' for dependency in dependencies)
@@ -49,11 +55,86 @@ class CommandFixtures(unittest.TestCase):
             "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n",
         )
         self.write(root, "package.lock.quoll.toml", "dependencies = []\n")
-        self.write(root, f"{name}.h.md", "Root.\n")
+        supplied = {
+            relative: textwrap.dedent(text)
+            for relative, text in (files or {}).items()
+        }
+        generated = {
+            f"{name}.h.md",
+            *(f"{module}/{module.rsplit('/', 1)[-1]}.h.md" for module in modules),
+        }
+        body_defaults = {
+            relative: relative.removesuffix(".body.md") + ".h.md"
+            for relative in supplied
+            if relative.endswith(".body.md")
+            and relative.removesuffix(".body.md") + ".h.md" in generated | supplied.keys()
+        }
+        implemented_headers = set(body_defaults.values())
+        for body, body_text in supplied.items():
+            if not body.endswith(".body.md"):
+                continue
+            match = re.search(r"(?m)^implements\s*=\s*(\[[^\]]*\])", body_text)
+            if match is None:
+                continue
+            module_path = body.rsplit("/", 1)[0] if "/" in body else ""
+            default_header = body.removesuffix(".body.md") + ".h.md"
+            for reference in re.findall(r"[\"']([^\"']+)[\"']", match.group(1)):
+                header = None
+                if reference == "default":
+                    header = default_header
+                elif "." not in reference:
+                    header = f"{module_path}/{reference}.h.md" if module_path else f"{reference}.h.md"
+                elif module_path and reference.startswith(module_path + "."):
+                    suffix = reference[len(module_path) + 1 :]
+                    header = default_header if suffix == "default" else f"{module_path}/{suffix}.h.md"
+                if header in generated | supplied.keys():
+                    implemented_headers.add(header)
+
+        def with_kind(text: str) -> str:
+            if re.search(r"(?m)^kind\s*=", text) is not None:
+                return text
+            if text.startswith("+++\n"):
+                return text.replace("+++\n", '+++\nkind = "consumer"\n', 1)
+            return '+++\nkind = "consumer"\n+++\n' + text
+
+        def self_header(text: str) -> str:
+            text = with_kind(text)
+            if (
+                'kind = "provider"' in text
+                or "kind = 'provider'" in text
+                or "## Flow" in text
+                or re.search(r"(?m)^implementation\s*=", text) is not None
+            ):
+                return text
+            if text.startswith("+++\n"):
+                return text.replace("+++\n", '+++\nimplementation = "self"\n', 1)
+            return '+++\nimplementation = "self"\n+++\n' + text
+
+        def explicit_default(text: str) -> str:
+            implements_line = next((line for line in text.splitlines() if line.startswith("implements")), "")
+            if '"default"' in implements_line or "'default'" in implements_line:
+                return text
+            if "implements = [" in text:
+                return text.replace("implements = [", 'implements = ["default", ', 1)
+            if text.startswith("+++\n"):
+                return text.replace("+++\n", '+++\nimplements = ["default"]\n', 1)
+            return '+++\nimplements = ["default"]\n+++\n' + text
+
+        root_header = f"{name}.h.md"
+        self.write(root, root_header, self_header("Root.\n") if root_header not in implemented_headers else with_kind("Root.\n"))
         for module in modules:
             leaf = module.rsplit("/", 1)[-1]
-            self.write(root, f"{module}/{leaf}.h.md", "Module.\n")
-        for relative, text in (files or {}).items():
+            header = f"{module}/{leaf}.h.md"
+            self.write(root, header, self_header("Module.\n") if header not in implemented_headers else with_kind("Module.\n"))
+        for relative, text in supplied.items():
+            if relative.endswith(".h.md"):
+                text = with_kind(text)
+            if relative in body_defaults:
+                default_text = supplied.get(body_defaults[relative], "")
+                if 'kind = "provider"' not in default_text and "kind = 'provider'" not in default_text:
+                    text = explicit_default(text)
+            elif relative.endswith(".h.md") and relative not in implemented_headers:
+                text = self_header(text)
             self.write(root, relative, text)
         return root
 
@@ -62,8 +143,8 @@ class CommandFixtures(unittest.TestCase):
         root: Path,
         decisions: str,
         *,
-        workspace_edition: str = "0.6.0",
-        member_edition: str = "0.6.0",
+        workspace_edition: str = "0.7.0",
+        member_edition: str = "0.7.0",
     ) -> Path:
         self.write(
             root,
@@ -99,7 +180,7 @@ class MainCommandCase(CommandFixtures):
         self.assertEqual(0, clean.returncode, clean.stderr)
         self.assertIn("errors: 0; reviews: 0", clean.stdout)
 
-        self.write(self.current, "mod/mod.h.md", "A [missing].\n")
+        self.write(self.current, "mod/mod.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nA [missing].\n')
         broken = self.run_command("check_package.py", self.current)
         self.assertEqual(1, broken.returncode)
         self.assertIn("semantic.resolved", broken.stdout)
@@ -179,6 +260,8 @@ class MainCommandCase(CommandFixtures):
             self.baseline,
             "--dependency",
             dependency,
+            "--base-dependency",
+            dependency,
         )
         self.assertNotIn("semantic.resolved", filtered.stdout)
 
@@ -195,6 +278,7 @@ class MainCommandCase(CommandFixtures):
             'id = "pkg:quoll/example.com/demo"\ndescription = "Demo."\ndependencies = []\n',
             'id = "pkg:quoll/example.com/demo"\nedition = 6\ndescription = "Demo."\ndependencies = []\n',
             'id = "pkg:quoll/example.com/demo"\nedition = "0.6"\ndescription = "Demo."\ndependencies = []\n',
+            'id = "pkg:quoll/example.com/demo"\nedition = "0.6.0"\ndescription = "Demo."\ndependencies = []\n',
             'id = "pkg:quoll/example.com/demo"\nedition = "0.5.0"\ndescription = "Demo."\ndependencies = []\n',
             'id = "pkg:quoll/example.com/demo"\nedition = "0.4.0"\ndescription = "Demo."\ndependencies = []\n',
         )
@@ -211,14 +295,14 @@ class MainCommandCase(CommandFixtures):
 
     def test_old_baseline_is_rejected_in_base_role(self) -> None:
         self.make_current(self.current)
-        self.make_current(self.baseline, edition="0.5.0")
+        self.make_current(self.baseline, edition="0.6.0")
         current_old = self.run_command("check_package.py", self.baseline)
         self.assertEqual(1, current_old.returncode)
         self.assertIn("manifest.edition", current_old.stdout)
         based = self.run_command("check_package.py", self.current, "--base", self.baseline)
         self.assertEqual(1, based.returncode, based.stdout + based.stderr)
         self.assertIn("manifest.edition", based.stdout)
-        self.assertIn("unsupported baseline edition 0.5.0", based.stdout)
+        self.assertIn("unsupported baseline edition 0.6.0", based.stdout)
 
     def test_old_current_dependency_fails_without_reading_its_front(self) -> None:
         dependency = self.make_current(
@@ -374,7 +458,7 @@ class MainCommandCase(CommandFixtures):
             + "\n".join(variants)
             + "\n~~~\n"
         )
-        self.write(self.current, "mod/mod.h.md", valid)
+        self.write(self.current, "mod/mod.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\n' + valid)
         result = self.run_command("check_package.py", self.current)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
@@ -473,6 +557,111 @@ class MainCommandCase(CommandFixtures):
                 )
 
 
+class LifetimePlanCommandCase(CommandFixtures):
+    def write_workspace(self, root: Path, members: tuple[str, ...]) -> None:
+        self.write(root, "workspace.quoll.toml", 'packages = [' + ", ".join(f'"{member}"' for member in members) + ']\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
+
+    def scoped_fixture(self, name: str):
+        case = self.temp / name
+        old = case / "baseline"
+        new = case / "current"
+        for root in (old, new):
+            self.write_workspace(root, ("language", "canonical", "std"))
+        self.make_current(old / "language", {"model/model.decisions.md": "**MODEL-19. Original**\n"}, modules=("model",), name="language")
+        self.make_current(new / "language", {"semantics/semantics.decisions.md": "**MODEL-47. Edition**\n*Formerly* MODEL-19, in part\n"}, modules=("semantics",), name="language")
+        dependency = "pkg:quoll/example.com/language@v1.0.0"
+        self.make_current(old / "canonical", modules=(), dependencies=(dependency,), name="canonical")
+        self.make_current(new / "canonical", {"canonical.decisions.md": "**SOURCE-24. Canonical home**\n*Formerly* MODEL-19, in part\n"}, modules=(), dependencies=(dependency,), name="canonical")
+        for root in (old, new):
+            self.make_current(root / "std", name="std")
+        plan = case / "lifetime-plan.toml"
+        self.write(case, plan.name, '''\
+            version = 1
+            [[move]]
+            old = "MODEL-19"
+            kind = "split"
+            complete = true
+            successors = [{ id = "MODEL-47", package = "pkg:quoll/example.com/language", module = "semantics" }, { id = "SOURCE-24", package = "pkg:quoll/example.com/canonical", module = "" }]
+        ''')
+        empty = case / "empty-plan.toml"
+        self.write(case, empty.name, "version = 1\n")
+        return new, old, plan, empty
+
+    def test_language_std_canonical_and_workspace_plan_scoping(self) -> None:
+        new, old, plan, empty = self.scoped_fixture("scoping")
+        std = self.run_command("check_package.py", new / "std", "--base", old / "std", "--lifetime-plan", empty)
+        self.assertEqual(0, std.returncode, std.stdout + std.stderr)
+        canonical = self.run_command(
+            "check_package.py", new / "canonical", "--base", old / "canonical",
+            "--dependency", new / "language", "--base-dependency", old / "language",
+            "--lifetime-plan", plan,
+        )
+        self.assertEqual(0, canonical.returncode, canonical.stdout + canonical.stderr)
+        language = self.run_command(
+            "check_package.py", new / "language", "--base", old / "language", "--lifetime-plan", plan
+        )
+        self.assertEqual(1, language.returncode, language.stdout + language.stderr)
+        self.assertIn("lifetime.plan-scope", language.stdout)
+        workspace = self.run_command(
+            "check_package.py", "--workspace", new, "--base", old, "--lifetime-plan", plan
+        )
+        self.assertEqual(0, workspace.returncode, workspace.stdout + workspace.stderr)
+        flagged = self.run_command(
+            "check_package.py", "--workspace", new, "--base", old,
+            "--dependency", new / "language", "--lifetime-plan", plan,
+        )
+        self.assertEqual(2, flagged.returncode)
+
+    def test_package_scoped_incomplete_and_complete_error_results(self) -> None:
+        case = self.temp / "incomplete-cli"
+        old = case / "baseline"
+        new = case / "current"
+        self.make_current(old, {"model/model.decisions.md": "**MODEL-19. Original**\n"}, modules=("model",), name="language")
+        self.make_current(new, {
+            "model/model.decisions.md": "**MODEL-19. Original**\n",
+            "semantics/semantics.decisions.md": "**MODEL-47. Edition**\n*Formerly* MODEL-19, in part\n",
+        }, modules=("model", "semantics", "workflow"), name="language")
+        successors = 'successors = [{ id = "MODEL-47", package = "pkg:quoll/example.com/language", module = "semantics" }, { id = "MODEL-48", package = "pkg:quoll/example.com/language", module = "workflow" }]'
+        incomplete = case / "incomplete.toml"
+        self.write(case, incomplete.name, f'version = 1\n[[move]]\nold = "MODEL-19"\nkind = "split"\ncomplete = false\n{successors}\n')
+        accepted = self.run_command("check_package.py", new, "--base", old, "--lifetime-plan", incomplete)
+        self.assertEqual(0, accepted.returncode, accepted.stdout + accepted.stderr)
+        complete = case / "complete.toml"
+        self.write(case, complete.name, f'version = 1\n[[move]]\nold = "MODEL-19"\nkind = "split"\ncomplete = true\n{successors}\n')
+        rejected = self.run_command("check_package.py", new, "--base", old, "--lifetime-plan", complete)
+        self.assertEqual(1, rejected.returncode)
+        self.assertIn("lifetime.successor-missing", rejected.stdout)
+        self.assertIn("lifetime.move-old-present", rejected.stdout)
+
+    def test_repeated_current_and_base_dependencies_are_distinct(self) -> None:
+        dependency_id = "pkg:quoll/example.com/dep"
+        current_dependency = self.make_current(
+            self.temp / "current-dependency",
+            {"dep.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  new    current\n```\n'},
+            modules=(), name="dep",
+        )
+        base_dependency = self.make_current(
+            self.temp / "base-dependency",
+            {"dep.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  old    baseline\n```\n'},
+            modules=(), name="dep",
+        )
+        self.make_current(self.current, {"mod/mod.h.md": "A [dep.default.new].\n"}, dependencies=(dependency_id + "@v1.0.0",))
+        self.make_current(self.baseline, {"mod/mod.h.md": "A [dep.default.old].\n"}, dependencies=(dependency_id + "@v1.0.0",))
+        accepted = self.run_command(
+            "check_package.py", self.current, "--base", self.baseline,
+            "--dependency", current_dependency, "--dependency", current_dependency,
+            "--base-dependency", base_dependency, "--base-dependency", base_dependency,
+        )
+        self.assertEqual(0, accepted.returncode, accepted.stdout + accepted.stderr)
+        shared = self.run_command(
+            "check_package.py", self.current, "--base", self.baseline,
+            "--dependency", current_dependency,
+        )
+        self.assertEqual(1, shared.returncode)
+        self.assertIn("declared baseline dependency surface is missing", shared.stdout)
+
+
 class ReferenceSitesCase(CommandFixtures):
     def test_current_discovery_changed_and_gone_item_and_decision_sites(self) -> None:
         old_files = {
@@ -497,8 +686,8 @@ class ReferenceSitesCase(CommandFixtures):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("## mod.thing (changed)", result.stdout)
         self.assertIn("## mod.gone (gone)", result.stdout)
-        self.assertIn("demo.h.md:1:", result.stdout)
-        self.assertIn("mod/mod.h.md:1:", result.stdout)
+        self.assertIn("demo.h.md:5:", result.stdout)
+        self.assertIn("mod/mod.h.md:5:", result.stdout)
         self.assertIn("## D1 (changed)", result.stdout)
         self.assertIn("## D2 (gone)", result.stdout)
 
@@ -540,9 +729,9 @@ class ReferenceSitesCase(CommandFixtures):
         result = self.run_command("ref_sites.py", self.baseline, self.current)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("## mod.thing (relations)", result.stdout)
-        self.assertIn('consumer/consumer.h.md:2: includes = ["mod.default"]', result.stdout)
-        self.assertIn('consumer/consumer.body.md:2: implements = ["mod.default"]', result.stdout)
-        self.assertIn("mod/mod.body.md:3: impl [default]:", result.stdout)
+        self.assertIn('consumer/consumer.h.md:3: includes = ["mod.default"]', result.stdout)
+        self.assertIn('consumer/consumer.body.md:2: implements = ["default", "mod.default"]', result.stdout)
+        self.assertIn("mod/mod.body.md:6: impl [default]:", result.stdout)
         self.assertIn(
             "mod/mod.body.md: the body of [mod], implementing its default",
             result.stdout,
@@ -628,6 +817,438 @@ class ReferenceSitesCase(CommandFixtures):
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertIn("manifest.edition", result.stderr)
         self.assertEqual("", result.stdout)
+
+    def test_root_default_self_exposure_has_only_finite_public_paths(self) -> None:
+        self.make_current(
+            self.current,
+            {"language.h.md": '+++\n[exposes]\ndefault = "default"\n+++\nRoot.\n'},
+            modules=(),
+            name="language",
+        )
+        paths = public_interface_spellings(load_package(self.current))
+        self.assertEqual(
+            {("", "language"): {"language", "language.default"}},
+            paths,
+        )
+        self.assertFalse(
+            any(".default.default" in path for names in paths.values() for path in names),
+            paths,
+        )
+
+    def test_exposure_cycle_records_finite_branch_without_recursing_again(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "language.h.md": '+++\n[exposes]\nfirst = "first"\n+++\nRoot.\n',
+                "first.h.md": '+++\n[exposes]\nsecond = "second"\n+++\nFirst.\n',
+                "second.h.md": '+++\n[exposes]\nfirst = "first"\nleaf = "leaf"\n+++\nSecond.\n',
+                "leaf.h.md": "Leaf.\n",
+            },
+            modules=(),
+            name="language",
+        )
+        paths = public_interface_spellings(load_package(self.current))
+        self.assertEqual(
+            {
+                ("", "language"): {"language", "language.default"},
+                ("", "first"): {
+                    "language.first",
+                    "language.first.second.first",
+                    "language.second.first",
+                },
+                ("", "second"): {"language.first.second", "language.second"},
+                ("", "leaf"): {
+                    "language.first.second.leaf",
+                    "language.leaf",
+                    "language.second.leaf",
+                },
+            },
+            paths,
+        )
+        self.assertNotIn("language.first.second.first.second", paths[("", "second")])
+
+    def test_diamond_and_nested_exposures_retain_every_distinct_alias(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "language.h.md": '+++\n[exposes]\nleft = "left"\nright = "right"\n+++\nRoot.\n',
+                "left.h.md": '+++\n[exposes]\nshared = "shared"\n+++\nLeft.\n',
+                "right.h.md": '+++\n[exposes]\nshared = "shared"\n+++\nRight.\n',
+                "shared.h.md": '+++\n[exposes]\nleaf = "leaf"\n+++\nShared.\n',
+                "leaf.h.md": "Leaf.\n",
+            },
+            modules=(),
+            name="language",
+        )
+        self.assertEqual(
+            {
+                ("", "language"): {"language", "language.default"},
+                ("", "left"): {"language.left"},
+                ("", "right"): {"language.right"},
+                ("", "shared"): {
+                    "language.left.shared",
+                    "language.right.shared",
+                    "language.shared",
+                },
+                ("", "leaf"): {
+                    "language.left.shared.leaf",
+                    "language.right.shared.leaf",
+                    "language.leaf",
+                    "language.shared.leaf",
+                },
+            },
+            public_interface_spellings(load_package(self.current)),
+        )
+
+    def test_deep_acyclic_cross_module_exposures_do_not_use_python_recursion(self) -> None:
+        edges = 1005
+        self.assertGreater(edges, sys.getrecursionlimit())
+        modules = tuple(f"m{index}" for index in range(edges))
+        files = {
+            "language.h.md": '+++\n[exposes]\nnext = "m0.default"\n+++\nRoot.\n',
+        }
+        for index in range(edges - 1):
+            files[f"m{index}/m{index}.h.md"] = (
+                f'+++\n[exposes]\nnext = "m{index + 1}.default"\n+++\nModule {index}.\n'
+            )
+        files[f"m{edges - 1}/m{edges - 1}.h.md"] = "Terminal.\n"
+        self.make_current(
+            self.current,
+            files,
+            modules=modules,
+            name="language",
+        )
+        paths = public_interface_spellings(load_package(self.current))
+        self.assertEqual(edges + 1, len(paths))
+        terminal = "language" + ".next" * edges
+        self.assertEqual(edges + 1, len(terminal.split(".")))
+        self.assertEqual({terminal}, paths[(f"m{edges - 1}", f"m{edges - 1}")])
+
+
+class WorkspaceDuplicateIdentityCase(CommandFixtures):
+    LANGUAGE = "pkg:quoll/example.com/language"
+
+    def duplicate_workspace(self, root: Path, order: tuple[str, str]) -> None:
+        self.write(root, "workspace.quoll.toml", 'packages = ["' + order[0] + '", "' + order[1] + '", "consumer"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
+        for name, item in (("one", "other"), ("two", "thing")):
+            self.make_current(root / name, {
+                "language.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  ' + item + '    public\n```\n',
+            }, modules=(), name="language")
+        self.make_current(root / "consumer", {
+            "mod/mod.h.md": "A [language.default.thing].\n",
+        }, dependencies=(self.LANGUAGE + "@v1.0.0",), name="consumer")
+
+    def clean_workspace(self, root: Path) -> None:
+        self.write(root, "workspace.quoll.toml", 'packages = ["language", "consumer"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
+        self.make_current(root / "language", {
+            "language.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  thing    public\n```\n',
+        }, modules=(), name="language")
+        self.make_current(root / "consumer", {
+            "mod/mod.h.md": "A [language.default.thing].\n",
+        }, dependencies=(self.LANGUAGE + "@v1.0.0",), name="consumer")
+
+    def assert_duplicate_findings(self, findings, role: str) -> None:
+        duplicates = [finding for finding in findings if finding.rule == "semantic.duplicate-package-id"]
+        self.assertEqual(1, len(duplicates), [str(finding) for finding in findings])
+        self.assertEqual(self.LANGUAGE, duplicates[0].subject)
+        self.assertIn(role + " workspace", duplicates[0].detail)
+        self.assertIn("one, two", duplicates[0].detail)
+        ambiguous = [finding for finding in findings if finding.rule == "semantic.dependency-surface"]
+        self.assertTrue(any("ambiguous" in finding.detail for finding in ambiguous), [str(finding) for finding in findings])
+
+    def test_current_duplicate_ids_api_cli_and_reverse_order(self) -> None:
+        duplicate_details = []
+        for order in (("one", "two"), ("two", "one")):
+            with self.subTest(order=order):
+                root = self.temp / ("current-" + "-".join(order))
+                self.duplicate_workspace(root, order)
+                findings = check_workspace(load_package(root))
+                self.assert_duplicate_findings(findings, "current")
+                duplicate_details.append(tuple(finding.key for finding in findings if finding.rule == "semantic.duplicate-package-id"))
+                result = self.run_command("check_package.py", "--workspace", root)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("semantic.duplicate-package-id", result.stdout)
+                self.assertIn("declared current dependency surface is ambiguous", result.stdout)
+        self.assertEqual(duplicate_details[0], duplicate_details[1])
+
+    def test_baseline_duplicate_ids_api_cli_and_reverse_order(self) -> None:
+        duplicate_details = []
+        for order in (("one", "two"), ("two", "one")):
+            with self.subTest(order=order):
+                case = self.temp / ("baseline-" + "-".join(order))
+                current = case / "current"
+                baseline = case / "baseline"
+                self.clean_workspace(current)
+                self.duplicate_workspace(baseline, order)
+                findings = check_workspace(load_package(current), load_package(baseline, baseline=True))
+                self.assert_duplicate_findings(findings, "baseline")
+                duplicate_details.append(tuple(finding.key for finding in findings if finding.rule == "semantic.duplicate-package-id"))
+                result = self.run_command("check_package.py", "--workspace", current, "--base", baseline)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("semantic.duplicate-package-id", result.stdout)
+                self.assertIn("declared baseline dependency surface is ambiguous", result.stdout)
+        self.assertEqual(duplicate_details[0], duplicate_details[1])
+
+
+class WorkspaceReferenceSitesCase(CommandFixtures):
+    def exposure_fixture(
+        self,
+        name: str,
+        *,
+        new_alias: str | None = "renamed",
+        new_target: str = "api",
+    ):
+        case = self.temp / name
+        old = case / "baseline"
+        new = case / "current"
+        dependency = "pkg:quoll/example.com/language@v1.0.0"
+        for root, alias, target in ((old, "public", "api"), (new, new_alias, new_target)):
+            self.write(root, "workspace.quoll.toml", 'packages = ["language", "canonical", "std"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+            self.write(root, "workspace.decisions.md", "**WS-1. Public dependent**\n*Because* [language.public.thing] is public.\n")
+            exposures = "" if alias is None else f'[exposes]\n{alias} = "{target}"\n'
+            self.make_current(root / "language", {
+                "language.h.md": '+++\n' + exposures + '+++\nLanguage.\n',
+                "api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  thing    contract\n```\n',
+                "other.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  thing    other contract\n```\n',
+            }, modules=(), name="language")
+            self.make_current(root / "canonical", {
+                "canonical.h.md": '''\
+                    +++
+                    kind = "consumer"
+                    implementation = "self"
+                    implements = ["language.public"]
+                    +++
+                    A [language.public.thing].
+                    ## Structure
+                    ```
+                      impl [language.public]:
+                        thing    [language.public.thing]
+                    ```
+                    ''',
+            }, modules=(), dependencies=(dependency,), name="canonical")
+            self.make_current(root / "std", name="std")
+        return old, new
+
+    def inherited_exposure_fixture(self, name: str, *, extended: bool = False):
+        old, new = self.exposure_fixture(name)
+        for root in (old, new):
+            includes = 'includes = ["base", "branch"]' if extended else 'includes = ["base"]'
+            self.write(root / "language", "api.h.md", f'+++\nkind = "provider"\n{includes}\n+++\n## Structure\n```\n  thing    direct\n```\n')
+            self.write(root / "language", "base.h.md", '+++\nkind = "provider"\nincludes = ["deep"]\n+++\n## Structure\n```\n  inherited    base\n```\n' if extended else '+++\nkind = "provider"\n+++\n## Structure\n```\n  inherited    base\n```\n')
+            self.retarget_exposure_dependents(root, "public", "inherited")
+            if extended:
+                self.write(root / "language", "branch.h.md", '+++\nkind = "provider"\nincludes = ["deep"]\n+++\n## Structure\n```\n  branched    branch\n```\n')
+                self.write(root / "language", "deep.h.md", '+++\nkind = "provider"\nincludes = ["api"]\n+++\n## Structure\n```\n  deep    transitive\n```\n')
+                self.write(root / "canonical", "canonical.h.md", '''\
+                    +++
+                    kind = "consumer"
+                    implementation = "self"
+                    implements = ["language.public"]
+                    +++
+                    Direct [language.public.thing].
+                    Inherited [language.public.inherited].
+                    Transitive [language.public.deep].
+                    ## Structure
+                    ```
+                      impl [language.public]:
+                        thing    [language.public.thing]
+                    ```
+                    ''')
+                self.write(root, "workspace.decisions.md", '''\
+                    **WS-1. Public dependents**
+                    *Because* [language.public.thing] is direct.
+                    *Accepting* [language.public.inherited] is inherited.
+                    *Rejected* Losing [language.public.deep] through a transitive path.
+                    ''')
+        return old, new
+
+    def retarget_exposure_dependents(self, root: Path, alias: str, item: str = "thing") -> None:
+        self.write(root / "canonical", "canonical.h.md", f'''\
+            +++
+            kind = "consumer"
+            implementation = "self"
+            implements = ["language.{alias}"]
+            +++
+            A [language.{alias}.{item}].
+            ## Structure
+            ```
+              impl [language.{alias}]:
+                {item}    [language.{alias}.{item}]
+            ```
+        ''')
+        self.write(root, "workspace.decisions.md", f"**WS-1. Public dependent**\n*Because* [language.{alias}.{item}] is public.\n")
+
+    def fixture(self, name: str):
+        case = self.temp / name
+        old = case / "baseline"
+        new = case / "current"
+        dependency = "pkg:quoll/example.com/language@v1.0.0"
+        for root, item in ((old, "old"), (new, "new")):
+            self.write(root, "workspace.quoll.toml", 'packages = ["language", "canonical", "std"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+            self.write(root, "workspace.decisions.md", f"**WS-1. Public dependent**\n*Because* [language.public.{item}] is public.\n")
+            self.make_current(root / "language", {
+                "language.h.md": '+++\n[exposes]\npublic = "api"\n+++\nLanguage.\n',
+                "api.h.md": f'+++\nkind = "provider"\n+++\n## Structure\n```\n  {item}    contract\n```\n',
+            }, modules=(), name="language")
+            self.make_current(root / "canonical", {
+                "canonical.h.md": f'''\
+                    +++
+                    kind = "consumer"
+                    implementation = "self"
+                    implements = ["language.public"]
+                    +++
+                    A [language.public.{item}].
+                    ## Structure
+                    ```
+                      impl [language.public]:
+                        {item}    [language.public.{item}]
+                    ```
+                    ''',
+            }, modules=(), dependencies=(dependency,), name="canonical")
+            self.make_current(root / "std", name="std")
+        return old, new
+
+    def test_stale_cross_package_dependent_then_retargeted_clean(self) -> None:
+        old, new = self.fixture("workspace-refs")
+        self.write(new / "canonical", "canonical.h.md", '''\
+            +++
+            kind = "consumer"
+            implementation = "self"
+            implements = ["language.public"]
+            +++
+            A [language.public.old].
+            ## Structure
+            ```
+              impl [language.public]:
+                old    [language.public.old]
+            ```
+        ''')
+        self.write(new, "workspace.decisions.md", "**WS-1. Public dependent**\n*Because* [language.public.old] is public.\n")
+        semantic = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(1, semantic.returncode, semantic.stdout + semantic.stderr)
+        self.assertIn("language.public.old", semantic.stdout)
+        sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, sites.returncode, sites.stderr)
+        self.assertIn("canonical/canonical.h.md", sites.stdout)
+        self.assertIn("workspace.decisions.md", sites.stdout)
+        self.assertIn('implements = ["language.public"]', sites.stdout)
+        self.assertIn("impl [language.public]:", sites.stdout)
+
+        self.write(new / "canonical", "canonical.h.md", '''\
+            +++
+            kind = "consumer"
+            implementation = "self"
+            implements = ["language.public"]
+            +++
+            A [language.public.new].
+            ## Structure
+            ```
+              impl [language.public]:
+                new    [language.public.new]
+            ```
+        ''')
+        self.write(new, "workspace.decisions.md", "**WS-1. Public dependent**\n*Because* [language.public.new] is public.\n")
+        clean = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(0, clean.returncode, clean.stdout + clean.stderr)
+        no_sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, no_sites.returncode, no_sites.stderr)
+        self.assertEqual("", no_sites.stdout)
+
+    def test_exposure_only_rename_reports_then_retarget_is_empty(self) -> None:
+        old, new = self.exposure_fixture("exposure-only-rename")
+        semantic = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(1, semantic.returncode, semantic.stdout + semantic.stderr)
+        self.assertIn("language.public.thing", semantic.stdout)
+        sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, sites.returncode, sites.stderr)
+        self.assertIn("exposure changed", sites.stdout)
+        self.assertIn("canonical/canonical.h.md", sites.stdout)
+        self.assertIn("workspace.decisions.md", sites.stdout)
+        self.assertIn("language.public.thing", sites.stdout)
+        self.assertIn('implements = ["language.public"]', sites.stdout)
+        self.assertIn("impl [language.public]:", sites.stdout)
+
+        self.retarget_exposure_dependents(new, "renamed")
+        clean = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(0, clean.returncode, clean.stdout + clean.stderr)
+        no_sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, no_sites.returncode, no_sites.stderr)
+        self.assertEqual("", no_sites.stdout)
+
+    def test_exposure_only_inherited_item_reports_then_retarget_is_empty(self) -> None:
+        old, new = self.inherited_exposure_fixture("exposure-only-inherited")
+        old_clean = self.run_command("check_package.py", "--workspace", old)
+        self.assertEqual(0, old_clean.returncode, old_clean.stdout + old_clean.stderr)
+        semantic = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(1, semantic.returncode, semantic.stdout + semantic.stderr)
+        self.assertEqual(2, semantic.stdout.count("semantic.resolved language.public.inherited"), semantic.stdout)
+        sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, sites.returncode, sites.stderr)
+        self.assertIn("exposure changed", sites.stdout)
+        self.assertIn("canonical/canonical.h.md", sites.stdout)
+        self.assertIn("workspace.decisions.md", sites.stdout)
+        self.assertIn("language.public.inherited", sites.stdout)
+
+        self.retarget_exposure_dependents(new, "renamed", "inherited")
+        clean = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(0, clean.returncode, clean.stdout + clean.stderr)
+        no_sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, no_sites.returncode, no_sites.stderr)
+        self.assertEqual("", no_sites.stdout)
+
+    def test_exposure_items_include_direct_transitive_cycles_and_deduplicate(self) -> None:
+        old, new = self.inherited_exposure_fixture("exposure-include-closure", extended=True)
+        sites = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, sites.returncode, sites.stderr)
+        for item in ("thing", "inherited", "deep"):
+            self.assertIn(f"language.public.{item}", sites.stdout)
+        for path in ("canonical/canonical.h.md", "workspace.decisions.md"):
+            deep_sites = [
+                line for line in sites.stdout.splitlines()
+                if line.startswith("  ") and path in line and "language.public.deep" in line
+            ]
+            self.assertEqual(1, len(deep_sites), sites.stdout)
+            direct_sites = [
+                line for line in sites.stdout.splitlines()
+                if line.startswith("  ") and path in line and "language.public.thing" in line
+            ]
+            self.assertEqual(2 if path == "canonical/canonical.h.md" else 1, len(direct_sites), sites.stdout)
+
+    def test_exposure_removal_retarget_and_added_inventory(self) -> None:
+        old, new = self.exposure_fixture("exposure-only-remove", new_alias=None)
+        removed = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, removed.returncode, removed.stderr)
+        self.assertIn("exposure removed", removed.stdout)
+        self.assertIn("language.public.thing", removed.stdout)
+
+        old, new = self.exposure_fixture("exposure-only-retarget", new_alias="public", new_target="other")
+        semantic = self.run_command("check_package.py", "--workspace", new, "--base", old)
+        self.assertEqual(0, semantic.returncode, semantic.stdout + semantic.stderr)
+        retargeted = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(0, retargeted.returncode, retargeted.stderr)
+        self.assertIn("exposure removed", retargeted.stdout)
+        self.assertIn("canonical/canonical.h.md", retargeted.stdout)
+
+        old, new = self.exposure_fixture("exposure-only-add", new_alias="public")
+        self.write(new / "language", "language.h.md", '+++\n[exposes]\npublic = "api"\nextra = "api"\n+++\nLanguage.\n')
+        old_workspace = load_package(old, baseline=True)
+        new_workspace = load_package(new)
+        old_language = next(member for member in old_workspace.workspace_members if member.name == "language")
+        new_language = next(member for member in new_workspace.workspace_members if member.name == "language")
+        additions = [change for change in exposure_changes(old_language, new_language) if change.how == "added"]
+        self.assertEqual(1, len(additions))
+        self.assertEqual((), additions[0].old_paths)
+        self.assertEqual(("language.extra",), additions[0].new_paths)
+
+    def test_workspace_ref_sites_fails_closed_on_missing_dependency_surface(self) -> None:
+        old, new = self.fixture("workspace-refs-missing")
+        self.write(new, "workspace.quoll.toml", 'packages = ["canonical", "std"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        (new / "language").rename(new.parent / "hidden-language")
+        result = self.run_command("ref_sites.py", "--workspace", old, new)
+        self.assertEqual(2, result.returncode)
+        self.assertIn("missing declared dependency surface", result.stderr)
 
 
 class BodyPairChangesCase(CommandFixtures):
@@ -781,9 +1402,9 @@ class NamedRootFacadeCase(CommandFixtures):
         result = self.run_command("ref_sites.py", self.baseline, self.current)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("## demo.api.thing (changed)", result.stdout)
-        self.assertIn("consumer/consumer.h.md:4: A [api.thing].", result.stdout)
-        self.assertIn('consumer/consumer.h.md:2: includes = ["api"]', result.stdout)
-        self.assertIn('consumer/consumer.body.md:2: implements = ["api"]', result.stdout)
+        self.assertIn("consumer/consumer.h.md:5: A [api.thing].", result.stdout)
+        self.assertIn('consumer/consumer.h.md:3: includes = ["api"]', result.stdout)
+        self.assertIn('consumer/consumer.body.md:2: implements = ["default", "api"]', result.stdout)
         self.assertIn("## demo.api.thing (relations)", result.stdout)
 
     def test_internal_named_interface_keeps_module_qualified_spellings(self) -> None:
@@ -819,15 +1440,224 @@ class NamedRootFacadeCase(CommandFixtures):
         )
         result = self.run_command("ref_sites.py", self.baseline, self.current)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("consumer/consumer.h.md:4: A [part.api.thing].", result.stdout)
-        self.assertIn('consumer/consumer.h.md:2: includes = ["part.api"]', result.stdout)
+        self.assertIn("consumer/consumer.h.md:5: A [part.api.thing].", result.stdout)
+        self.assertIn('consumer/consumer.h.md:3: includes = ["part.api"]', result.stdout)
         self.assertIn(
-            'consumer/consumer.body.md:2: implements = ["part.api"]',
+            'consumer/consumer.body.md:2: implements = ["default", "part.api"]',
             result.stdout,
         )
 
 
+class UnitChangeSitesCase(CommandFixtures):
+    def test_interface_lead_and_new_item_produce_unit_change_and_reference_sites(self) -> None:
+        old_files = {
+            "mod/api.h.md": "Old contract.\n",
+            "consumer/consumer.h.md": "Uses [mod.api].\n",
+        }
+        self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
+        self.make_current(
+            self.current,
+            {**old_files, "mod/api.h.md": "New contract.\n## Structure\n```\n  run    implementation\n```\n"},
+            modules=("mod", "consumer"),
+        )
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## mod.api (changed: lead, members)", result.stdout)
+        self.assertIn("consumer/consumer.h.md:5: Uses [mod.api].", result.stdout)
+
+    def test_existing_item_statement_edit_is_not_a_unit_statement_change(self) -> None:
+        old_files = {"mod/api.h.md": "Contract.\n## Structure\n```\n  run    old statement\n```\n"}
+        self.make_current(self.baseline, old_files)
+        self.make_current(self.current, {"mod/api.h.md": "Contract.\n## Structure\n```\n  run    new statement\n```\n"})
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertIn("## mod.api.run (changed)", result.stdout)
+        self.assertNotIn("## mod.api (changed:", result.stdout)
+
+    def test_front_relation_and_module_membership_changes_are_unit_changes(self) -> None:
+        old_files = {
+            "mod/api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n',
+            "mod/other.h.md": '+++\nkind = "provider"\n+++\nOther.\n',
+            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n+++\n## Structure\n```\n  impl [mod.api]:\n    run    mapping\n```\n',
+        }
+        self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
+        current_files = dict(old_files)
+        current_files["consumer/consumer.h.md"] = old_files["consumer/consumer.h.md"].replace('"mod.api"', '"mod.other"')
+        self.make_current(self.current, current_files, modules=("mod", "consumer", "other"))
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## consumer.default (changed: relations)", result.stdout)
+        self.assertIn("## demo (changed: members)", result.stdout)
+
+    def test_existing_item_statement_edit_is_not_a_unit_statement_change(self) -> None:
+        old_files = {"mod/api.h.md": "Contract.\n## Structure\n```\n  run    old statement\n```\n"}
+        self.make_current(self.baseline, old_files)
+        self.make_current(self.current, {"mod/api.h.md": "Contract.\n## Structure\n```\n  run    new statement\n```\n"})
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertIn("## mod.api.run (changed)", result.stdout)
+        self.assertNotIn("## mod.api (changed:", result.stdout)
+        self.assertNotIn("## mod (changed:", result.stdout)
+
+    def test_body_implements_edit_produces_module_reference_sites(self) -> None:
+        old_files = {
+            "mod/api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n',
+            "mod/other.h.md": '+++\nkind = "provider"\n+++\nOther.\n',
+            "mod/mod.body.md": '+++\nimplements = ["api"]\n+++\nBody.\n',
+            "consumer/consumer.h.md": "Uses [mod].\n",
+        }
+        self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
+        current_files = dict(old_files)
+        current_files["mod/mod.body.md"] = old_files["mod/mod.body.md"].replace('"api"', '"other"')
+        self.make_current(self.current, current_files, modules=("mod", "consumer"))
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## mod (changed: relations)", result.stdout)
+        self.assertIn("consumer/consumer.h.md:5: Uses [mod].", result.stdout)
+
+    def test_exposure_edit_produces_module_reference_sites(self) -> None:
+        old_files = {
+            "mod/mod.h.md": '+++\n[exposes]\napi = "api"\n+++\nModule.\n',
+            "mod/api.h.md": "API.\n",
+            "mod/other.h.md": "Other.\n",
+            "consumer/consumer.h.md": "Uses [mod].\n",
+        }
+        self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
+        current_files = dict(old_files)
+        current_files["mod/mod.h.md"] = old_files["mod/mod.h.md"].replace('api = "api"', 'api = "other"')
+        self.make_current(self.current, current_files, modules=("mod", "consumer"))
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## mod (changed: relations)", result.stdout)
+        self.assertIn("consumer/consumer.h.md:5: Uses [mod].", result.stdout)
+
+    def test_provided_interface_and_body_additions_produce_module_changes(self) -> None:
+        for relative in ("mod/other.h.md", "mod/mod.body.md"):
+            with self.subTest(relative=relative):
+                old_files = {
+                    "mod/api.h.md": "API.\n",
+                    "consumer/consumer.h.md": "Uses [mod].\n",
+                }
+                self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
+                current_files = dict(old_files)
+                current_files[relative] = "Other.\n" if relative.endswith(".h.md") else '+++\nimplements = ["api"]\n+++\nBody.\n'
+                self.make_current(self.current, current_files, modules=("mod", "consumer"))
+                result = self.run_command("ref_sites.py", self.baseline, self.current)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertRegex(result.stdout, r"## mod \(changed: [^)]*members\)")
+                self.assertIn("consumer/consumer.h.md:5: Uses [mod].", result.stdout)
+
+    def test_unchanged_tree_produces_no_unit_changes(self) -> None:
+        self.make_current(self.baseline)
+        self.make_current(self.current)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+
+
+class PublicPairSitesCase(CommandFixtures):
+    def test_public_header_implements_and_impl_sites_are_reported(self) -> None:
+        old_files = {
+            "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  run    old contract\n```\n',
+            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n+++\n## Structure\n```\n  impl [mod.api]:\n    run    mapping\n```\n',
+        }
+        self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
+        new_files = dict(old_files)
+        new_files["mod/api.h.md"] = old_files["mod/api.h.md"].replace("old contract", "new contract")
+        self.make_current(self.current, new_files, modules=("mod", "consumer"))
+        checked = self.run_command("check_package.py", self.current)
+        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## mod.api.run (relations)", result.stdout)
+        self.assertIn('consumer/consumer.h.md:4: implements = ["mod.api"]', result.stdout)
+        self.assertIn("consumer/consumer.h.md:8: impl [mod.api]:", result.stdout)
+
+
+class OverlayDiffCase(CommandFixtures):
+    def diff(self, old: Path, new: Path, *flags: str) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            ["git", "diff", "--no-index", *flags, "--", str(old), str(new)],
+            cwd=self.temp,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        # Git 2.56 returns raw 3 for diff-plus-whitespace diagnostics and raw 1
+        # for some usage errors. Normalize those to the round's stable contract.
+        if result.returncode == 3 and result.stdout:
+            result.returncode = 1
+        elif result.returncode == 1 and result.stderr:
+            result.returncode = 2
+        return result
+
+    def inventory(self, result: subprocess.CompletedProcess[str], old: Path, new: Path) -> list[str]:
+        paths = []
+        for line in result.stdout.splitlines():
+            path = Path(line)
+            if path.is_absolute():
+                path = path.relative_to(new if path.is_relative_to(new) else old)
+            elif path.parts and path.parts[0] in {old.name, new.name}:
+                path = Path(*path.parts[1:])
+            paths.append(path.as_posix())
+        return sorted(paths)
+
+    def test_identical_trees_are_status_zero_and_empty(self) -> None:
+        old = self.temp / "baseline"
+        new = self.temp / "current"
+        for root in (old, new):
+            self.write(root, "a.txt", "same\n")
+        result = self.diff(old, new, "--check")
+        self.assertEqual(0, result.returncode)
+        self.assertEqual("", result.stdout + result.stderr)
+        names = self.diff(old, new, "--name-only")
+        self.assertEqual(0, names.returncode)
+        self.assertEqual([], self.inventory(names, old, new))
+
+    def test_clean_content_change_is_status_one_empty_and_inventory_matches(self) -> None:
+        old = self.temp / "baseline"
+        new = self.temp / "current"
+        self.write(old, "a.txt", "old\n")
+        self.write(new, "a.txt", "new\n")
+        self.write(new, "b.txt", "added\n")
+        result = self.diff(old, new, "--check")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout + result.stderr)
+        names = self.diff(old, new, "--name-only")
+        self.assertEqual(1, names.returncode)
+        self.assertEqual("", names.stderr)
+        self.write(self.temp, "staged-files.txt", "a.txt\nb.txt\n")
+        staged = sorted((self.temp / "staged-files.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(staged, self.inventory(names, old, new))
+
+    def test_trailing_whitespace_and_conflict_markers_are_nonempty_defects(self) -> None:
+        for name, content, diagnostic in (
+            ("whitespace", "new \n", "trailing whitespace"),
+            ("conflict", "<<<<<<< old\n", "conflict marker"),
+        ):
+            with self.subTest(name=name):
+                case = self.temp / name
+                case.mkdir()
+                old = case / "baseline"
+                new = case / "current"
+                self.write(old, "a.txt", "old\n")
+                self.write(new, "a.txt", content)
+                result = self.diff(old, new, "--check")
+                self.assertEqual(1, result.returncode)
+                self.assertNotEqual("", result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stdout + result.stderr)
+
+    def test_invocation_failure_has_status_above_one(self) -> None:
+        new = self.temp / "current"
+        self.write(new, "a.txt", "content\n")
+        result = self.diff(self.temp / "absent", new, "--check")
+        self.assertGreater(result.returncode, 1)
+        self.assertNotEqual("", result.stdout + result.stderr)
+
+
 class FormatterCase(CommandFixtures):
+    def setUp(self) -> None:
+        super().setUp()
+        self.make_current(self.current, modules=())
+
     def test_rewraps_underfilled_statements_and_is_idempotent(self) -> None:
         original = (
             "Lead and [outside.reference] stay here.\n"
@@ -1164,6 +1994,66 @@ class FormatterCase(CommandFixtures):
                 self.assertEqual(2, result.returncode)
                 self.assertEqual("", result.stdout)
                 self.assertIn("fmt.py", result.stderr)
+
+    def test_previous_and_missing_editions_fail_without_rewriting(self) -> None:
+        original = "## Structure\n```\n  alpha    one two\n           three\n```\n"
+        for script in ("fmt.py", "check_blocks.py"):
+            with self.subTest(script=script, edition="0.6.0"):
+                self.make_current(self.current, modules=(), edition="0.6.0")
+                self.write(self.current, "mod.h.md", original)
+                result = self.run_command(script, self.current)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn("only 0.7.0 is supported", result.stderr)
+                self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+            with self.subTest(script=script, edition="missing"):
+                (self.current / "package.quoll.toml").unlink()
+                result = self.run_command(script, self.current)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn("readable package manifest", result.stderr)
+                self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+
+    def test_public_header_malformed_impl_groups_are_diagnosed(self) -> None:
+        cases = (
+            ("## Structure\n```\n  impl [one]:\n  impl [two]:\n    run    mapping\n```\n", "two openers of one kind"),
+            ("## Structure\n```\n  ensures:\n  impl [one]:\n    run    mapping\n```\n", "an impl line under another opener"),
+            ("## Rules\n```\n  impl [one]:\n    run    mapping\n```\n", "a rule whose group has no direction"),
+            ("## Structure\n```\n  impl [one]:\n    broken statement\n```\n", "no two spaces after the name"),
+        )
+        for text, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                self.write(self.current, "mod.h.md", text)
+                result = self.run_command("check_blocks.py", self.current)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stdout)
+                self.assertIn("problems: 1", result.stdout)
+
+    def test_public_header_impl_groups_format_independently_and_pass_blocks(self) -> None:
+        original = (
+            "+++\nkind = \"consumer\"\nimplements = [\"one\", \"two\"]\n+++\n"
+            "## Structure\n```\n"
+            "  local    meaning\n"
+            "  impl [one]:\n"
+            "    run    first mapping\n"
+            "             continued\n"
+            "  impl [two]:\n"
+            "    run    second mapping\n"
+            "             continued\n"
+            "```\n"
+        )
+        expected = original.replace("first mapping\n             continued", "first mapping continued").replace("second mapping\n             continued", "second mapping continued")
+        self.write(self.current, "mod.h.md", original)
+        first = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        second = self.run_command("fmt.py", self.current)
+        self.assertIn("formatted: 0", second.stdout)
+        blocks = self.run_command("check_blocks.py", self.current)
+        self.assertIn("problems: 0", blocks.stdout)
+
+        self.write(self.current, "mod.private.h.md", "## Structure\n```\n  impl [one]:\n    run    invalid\n```\n")
+        private = self.run_command("check_blocks.py", self.current)
+        self.assertIn("an impl line outside a body or public header", private.stdout)
+        self.assertIn("problems: 1", private.stdout)
 
 
 if __name__ == "__main__":

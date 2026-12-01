@@ -1,4 +1,6 @@
 +++
+kind = "consumer"
+implementation = "self"
 prelude = []
 +++
 How a [package] lies on disk, for whoever writes one and for any tool that reads one: its portable [path]s and [workspace], the canonical Quoll source profile's [source file]s and their kinds as [kind by name] tells them, the source-side [assembly] and common [target map] boundaries, and that profile's [content hash].
@@ -25,8 +27,8 @@ How a [package] lies on disk, for whoever writes one and for any tool that reads
   lock                 in the canonical Quoll source profile, the file named
                        `package.lock.quoll.toml` at the [package]'s top, holding the exact source
                        graph resolved for that [package]
-  assembly             the declarative source-side file at an authoritative source [package]'s top,
-                       where it declares derived targets; the declaration is neither agent
+  assembly             the file storing a [profile_full.composition.assembly declaration] at an
+                       authoritative source [package]'s top; the declaration is neither agent
                        generation, native compilation nor a mechanical build tool
 
   header               in the canonical Quoll source profile, a file of the [package] named
@@ -68,16 +70,17 @@ How a [package] lies on disk, for whoever writes one and for any tool that reads
                        [package]s, are excluded
 
   open:
-    assembly form      the [assembly]'s concrete filename and grammar wait for the first
-                       derived-target implementation
+    assembly form      the [assembly]'s concrete filename and storage wait for the first
+                       derived-target implementation; its declaration is carried as
+                       [profile_full.composition.assembly declaration] evidence
     native overlay     the file named `package.quoll.toml` at a quollified native [package]'s top,
-                       whose presence marks it for common graph participation; its concrete
-                       schema/profile join waits for `source/profile`'s first implementation of that
-                       overlay
+                       whose presence supplies [profile_full.composition.overlay marker] evidence;
+                       its concrete storage join and [profile_full.composition.overlay declaration]
+                       wait for the first native source profile implementing that overlay
     target map         one canonical metadata file kind at a generated target [package]'s top,
-                       shared by every profile and recording actual realization of derived units;
-                       its concrete filename and grammar wait for the first derived-target
-                       implementation
+                       shared by every profile and storing a
+                       [profile_full.composition.realization record]; its concrete filename and
+                       storage wait for the first derived-target implementation
     tests              the [tests]' files are of a kind of [source file] not yet given: their names,
                        and where they stand, wait for the first [package] with [tests]
 ```
@@ -111,12 +114,13 @@ How a [package] lies on disk, for whoever writes one and for any tool that reads
                       holds [workspace decisions] exactly where it has workspace-level rationale to
                       record
 
-    assembly targets  an authoritative source [package] holds an [assembly] exactly where it
-                      declares derived targets; a canonical native [package] with no derived units
-                      holds none
+    assembly targets  an authoritative source [package] holds an [assembly] exactly where its
+                      [profile_full.composition.assembly declaration] declares derived targets; a
+                      canonical native [package] with no derived units holds none
     map when derived  a generated target [package] holds one [target map] at its top for its derived
-                      units, a mixed [package]'s map covering its derived units alone; a canonical
-                      native [package] with no derived units holds no [target map]
+                      [profile_full.composition.target declaration]s, a mixed [package]'s map
+                      covering its derived units alone; a canonical native [package] with no derived
+                      units holds no [target map]
 
     one each          no directory of the [package], its top included, holds more than one [body],
                       nor more than one [decisions]

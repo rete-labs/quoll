@@ -1,3 +1,6 @@
++++
+implements = ["default"]
++++
 How each target language's standard library provides [default].
 
 ## Rules

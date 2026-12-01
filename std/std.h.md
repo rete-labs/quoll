@@ -1,4 +1,6 @@
 +++
+kind = "consumer"
+implementation = "self"
 "module lead" = true
 
 [exposes]

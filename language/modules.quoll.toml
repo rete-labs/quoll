@@ -1,1 +1,1 @@
-modules = ["layout", "grammar", "model", "source", "principles"]
+modules = ["semantics", "workflow", "principles"]

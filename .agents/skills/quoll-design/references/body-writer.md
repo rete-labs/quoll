@@ -4,7 +4,7 @@ Your one goal is the assigned chunk of one module's body: how the module keeps t
 
 ## You read
 
-What your prompt names, and nothing else. Always: your target module's headers and decisions; only the headers of the interfaces that target implements or uses; only the declared-consumer context your work must serve; [`writing.md`](writing.md); and the definition's [grammar](../../../../language/grammar/grammar.h.md), [model](../../../../language/model/model.h.md) and [principles](../../../../language/principles/principles.h.md). Your prompt must not give you the whole package or unrelated interfaces for convenience. If you need another file, name it in your report instead of reading it.
+What your prompt names, and nothing else. Always: your target module's headers and decisions; only the headers of the interfaces that target implements or uses; only the declared-consumer context your work must serve; [`writing.md`](writing.md); and the actual current definition files the prompt names for grammar, consumer ontology and workflow, and principles, together with the bounded ratified delta sheet. Your prompt must not give you the whole package, unrelated interfaces, a sketch, or an ad hoc notation guide for convenience. If you need another file, name it in your report instead of reading it.
 
 ## You write
 
@@ -28,6 +28,7 @@ Findings come back to you from the body reviewer against frozen round inputs; an
 - a summary of the body chunk and how its declared consumers were served;
 - each decision you took alone, by its entry's ID;
 - each question you reported against a header, with how you settled it meanwhile;
+- the preservation result for baseline statements, rules, open items, and active decisions touched by the chunk;
 - every missing dependency or join escalated, with the exact binding and blocked work;
 - the checks run, their baseline, decision-lifetime and closed-change results, and every diagnostic rejected as a non-finding with why;
 - anything you needed beyond your files.

@@ -1,7 +1,9 @@
 +++
+kind = "consumer"
+implementation = "self"
 prelude = []
 +++
-How a canonical Quoll [layout.source file] is written, for whoever writes one, person or agent, and for any tool that reads one: the [markdown] or [toml] it is written in, and the language's [construct]s within it and, a [front], before it, each read as [own text] has it; its [native form], [native overlay], [native link], [target map] and [tests] remain open.
+How a canonical Quoll [layout.source file] is written, for whoever writes one, person or agent, and for any tool that reads one: the [markdown] or [toml] it is written in, and the language's [construct]s within it and, a [front], before it, each read as [own text] has it; its [native form], [native overlay], [native reference], [native link], [target map] and [tests] remain open.
 
 ## Structure
 
@@ -86,31 +88,35 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
                       [layout.body], a [layout.decisions] or a [layout.workspace decisions] opens
                       with to the next `+++` line: [toml], no part of its [markdown] text, which is
                       the lines after them, so that they hold no heading, [reference] or [label]; a
-                      TOML mapping whose keys are the language's, `implements`, in a [layout.body],
-                      and `includes`, in a [layout.header] or a [layout.private header], each
-                      holding a TOML list of names; `exposes`, in a [layout.header] or
-                      [layout.private header], a table whose every key is an exposed name or dotted
-                      path and whose every value is a TOML string holding its target's [reference]
-                      spelling, without brackets; in canonical Quoll, `prelude`, in a
-                      [layout.header], [layout.private header], [layout.body], [layout.decisions] or
-                      [layout.workspace decisions], holding a TOML list of strings; `use`, in any of
-                      those, a table whose keys are strings and whose values are TOML lists of
-                      strings; `aliases`, in the same files, a table whose values are strings; and
-                      `"module lead"`, in a [layout.header] or [layout.private header], holding the
-                      boolean `true`; in a [layout.decisions] or [layout.workspace decisions],
-                      `prelude`, `use` and `aliases` alone are keys the language names there; each
-                      name in `implements` or `includes`, each `exposes` key and the content of each
-                      `exposes` value are written as a [reference]'s bracketed name is, without its
-                      brackets, a dotted `exposes` key quoted whole as one TOML key, as
-                      `archy = "hier.archy"` and `"foo.bar" = "hier.foo.bar"`; each `use` key is
-                      such a qualified name, quoted whole, and each string in its value writes an
-                      explicit relative continuation as a [reference]'s bracketed name is written;
-                      each `aliases` value is a [package id], a [selector], or such a qualified
-                      name; a key the language does not name there, or one it names whose value is
-                      not of that form, is no part of the [front], nor are the lines of its value;
-                      and where the opening `+++` line has no closing one, or the lines between the
-                      two are no TOML mapping, the [layout.source file] has no [front], those lines
-                      part of its [markdown] text
+                      TOML mapping whose keys are the language's, `kind`, in a [layout.header] or a
+                      [layout.private header], holding the TOML string `consumer` or `provider`;
+                      `implementation`, in either, holding the TOML string `self` alone and admitted
+                      only where that file provides an action-free consumer
+                      [profile_base.integration.structure.interface mapping]; `implements`, in a
+                      [layout.body] or a [layout.header], and `includes`, in a [layout.header] or a
+                      [layout.private header], each holding a TOML list of names; `exposes`, in a
+                      [layout.header] or [layout.private header], a table whose every key is an
+                      exposed name or dotted path and whose every value is a TOML string holding its
+                      target's [reference] spelling, without brackets; in canonical Quoll,
+                      `prelude`, in a [layout.header], [layout.private header], [layout.body],
+                      [layout.decisions] or [layout.workspace decisions], holding a TOML list of
+                      strings; `use`, in any of those, a table whose keys are strings and whose
+                      values are TOML lists of strings; `aliases`, in the same files, a table whose
+                      values are strings; and `"module lead"`, in a [layout.header] or
+                      [layout.private header], holding the boolean `true`; in a [layout.decisions]
+                      or [layout.workspace decisions], `prelude`, `use` and `aliases` alone are keys
+                      the language names there; each name in `implements` or `includes`, each
+                      `exposes` key and the content of each `exposes` value are written as a
+                      [reference]'s bracketed name is, without its brackets, a dotted `exposes` key
+                      quoted whole as one TOML key, as `archy = "hier.archy"` and
+                      `"foo.bar" = "hier.foo.bar"`; each `use` key is such a qualified name, quoted
+                      whole, and each string in its value writes an explicit relative continuation
+                      as a [reference]'s bracketed name is written; each `aliases` value is a
+                      [package id], a [selector], or such a qualified name; a key the language does
+                      not name there, or one it names whose value is not of that form, is no part of
+                      the [front], nor are the lines of its value; and where the opening `+++` line
+                      has no closing one, or the lines between the two are no TOML mapping, the
+                      [layout.source file] has no [front], those lines part of its [markdown] text
   lead                one paragraph, its text however many lines it runs over, where a
                       [layout.source file] of its kind holds one: in a [layout.header], a
                       [layout.private header] or a [layout.body], the one it opens with, nothing but
@@ -128,9 +134,9 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
                       the language's; and in a [layout.decisions] or [layout.workspace decisions] a
                       [markdown] heading's line alone writes nothing, every [entry] under it
                       standing as any other
-  opener              a line holding only `ensures:`, `requires:` or `open:`, or, in a
-                      [layout.body], `impl`, a space, a [reference] and `:`; a line holding one of
-                      these without its `:` is that [opener] still
+  opener              a line holding only `ensures:`, `requires:` or `open:`, or, in a [layout.body]
+                      or a [layout.header], `impl`, a space, a [reference] and `:`; a line holding
+                      one of these without its `:` is that [opener] still
   view block          a fenced block whose lines are told apart by their indentation, the spaces
                       each opens with: each starts an [item], continues one, is an [opener], or is
                       blank, and one opening with a tab is none of these; its [opener]s stand at its
@@ -183,16 +189,25 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
 
   open:
     native form        native manifests, requirement grammars, resolvers and locks stay with their
-                       ecosystems; the concrete declaration connecting native and canonical Quoll
-                       source, any mixed-source or generation-provenance record included, and its
-                       cross-profile meaning wait for the native semantic joins that own them
+                       ecosystems; only the concrete declaration notation connecting native and
+                       canonical Quoll source is open here, with supplied declarations carried by
+                       [profile_full.composition.profile declaration] evidence
     native overlay     the concrete grammar of a [layout.native overlay] waits for the first native
-                       source profile implementing that overlay
+                       source profile implementing that overlay;
+                       [profile_full.composition.overlay declaration] preserves supplied
+                       cross-profile attachments without designing its schema
+    native reference   notation for the profile-neutral marker and for native-to-canonical
+                       occurrences remains open; no spelling is stated here, while
+                       [profile_base.integration.references.occurrence] and
+                       [profile_base.integration.references.resolution] carry their profile-neutral
+                       evidence once supplied
     native link        the concrete tokens and placement of structured native comments or
-                       annotations, and what they carry and mean, wait for the native semantic joins
-                       that own them
+                       annotations wait for the first consumer needing them;
+                       [profile_full.composition.trace occurrence] preserves their supplied trace
+                       evidence
     target map         one concrete grammar of the common [layout.target map] waits for the first
-                       derived-target implementation
+                       derived-target implementation; [profile_full.composition.realization record]
+                       preserves the record's supplied evidence
     tests              how a [layout.source file] of [layout.tests] is written, its cases among it,
                        which waits for the first [layout.package] with [layout.tests]
 ```
@@ -222,16 +237,26 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
     colon           an [opener] ends in its `:`
     no empty view   a [view] holds at least one [item]
     one name        no two [item]s of one [layout.source file] share a name, but two in a
-                    [layout.body] under `impl` lines whose [reference]s differ
+                    [layout.body] or a [layout.header] under `impl` lines whose [reference]s differ
 
     unique          the IDs of one [layout.decisions] or [layout.workspace decisions] share a
                     mnemonic no other uses
-    stated          in a [layout.decisions], every active [entry]'s line after its first is its line
-                    under `*Stated by*`, holding [reference]s alone, each naming an [item], joined
-                    by commas and `and`; an active [entry] of a [layout.workspace decisions] instead
-                    carries its rationale directly in its statement and later lines, with no
-                    `*Stated by*` line; a superseded [entry] instead holds only its one-line
-                    `*Superseded by*` pointer, naming its successor
+    stated          in a [layout.decisions], an active [entry] carries a `*Stated by*` line where
+                    [profile_base.integration.structure.item mapping]s,
+                    [profile_base.integration.structure.interface mapping]s or other
+                    [profile_base.foundation.unit]s enact its decision, and none where the current
+                    [profile_base.foundation.unit]'s structure alone enacts it; where present, that
+                    is its line after its first, holding [reference]s alone, each naming an enacting
+                    [profile_base.integration.structure.item mapping],
+                    [profile_base.integration.structure.interface mapping] or other
+                    [profile_base.foundation.unit], joined by commas and `and`; an active [entry] of
+                    a [layout.workspace decisions] instead carries its rationale directly in its
+                    statement and later lines, with no `*Stated by*` line; where an active [entry]
+                    of either kind carries no `*Stated by*` line, the current
+                    [profile_base.foundation.unit]'s structure enacts the decision, native code or
+                    [profile_full.publication.workspace evidence] structure included; a superseded
+                    [entry] instead holds only its one-line `*Superseded by*` pointer, naming its
+                    successor
 
     canonical toml  every scalar in [toml] is quoted explicitly where its kind has a quoted form,
                     arrays of [package id]s, [selector]s and [layout.path]s stay short, and [lock]
