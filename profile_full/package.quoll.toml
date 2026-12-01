@@ -1,4 +1,4 @@
-id = "pkg:quoll/rete-labs.ru/quoll/profile_full"
+id = "pkg:quoll/quoll-lang.org/quoll/profile_full"
 edition = "0.7.0"
 description = "The complete representation-neutral provider contracts for canonical source interpretation."
-dependencies = ["pkg:quoll/rete-labs.ru/quoll/profile_base@v0.7.0"]
+dependencies = ["pkg:quoll/quoll-lang.org/quoll/profile_base@v0.7.0"]

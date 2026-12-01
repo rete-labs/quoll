@@ -18,7 +18,7 @@ from typing import Iterable, Iterator
 
 
 CURRENT_EDITION = "0.7.0"
-LANGUAGE_PACKAGE_ID = "pkg:quoll/rete-labs.ru/quoll/language"
+LANGUAGE_PACKAGE_ID = "pkg:quoll/quoll-lang.org/quoll/language"
 EDITION_FINDING_RULES = {"manifest.edition", "workspace.edition"}
 EDITION_PRELUDE = {
     "workspace": "semantics.graph.workspace",

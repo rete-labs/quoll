@@ -1413,9 +1413,9 @@ class RealOverlayProviderCase(unittest.TestCase):
 
 
 class WorkspaceDependencyCase(PackageFixtures, unittest.TestCase):
-    LANGUAGE = "pkg:quoll/rete-labs.ru/quoll/language"
-    CANONICAL = "pkg:quoll/rete-labs.ru/quoll/canonical"
-    STD = "pkg:quoll/rete-labs.ru/quoll/std"
+    LANGUAGE = "pkg:quoll/quoll-lang.org/quoll/language"
+    CANONICAL = "pkg:quoll/quoll-lang.org/quoll/canonical"
+    STD = "pkg:quoll/quoll-lang.org/quoll/std"
 
     def package(self, root: Path, name: str, pid: str, *, dependencies: list[str] | None = None, body: str = "Root.\n") -> None:
         dependency_text = ", ".join(f'"{item}"' for item in (dependencies or []))
