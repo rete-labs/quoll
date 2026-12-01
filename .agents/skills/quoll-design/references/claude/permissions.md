@@ -17,7 +17,7 @@ The `.claude` directory is protected. In auto mode, an agent's write to a settin
 
 ## Recommended global authoring rules
 
-This closed set covers ordinary local authoring, branch creation and switching, reset/history operations, current-branch publication, issue/PR authorship and editing, and common read-only GitHub inspection. Issue and PR editing includes milestone assignment. It deliberately excludes releases, closures, milestone creation or editing, broad `gh api`, and arbitrary interpreters. Native rules also apply to subagents; their role instructions still govern whether they should attempt an authoring action.
+This closed set covers ordinary local authoring, local tag inspection and mutation, branch creation and switching, reset/history operations, current-branch publication, issue/PR authorship and editing, and common read-only GitHub inspection. Issue and PR editing includes milestone assignment. It deliberately excludes explicit remote release writes, closures, milestone creation or editing, broad `gh api`, and arbitrary interpreters. Native rules also apply to subagents; their role instructions still govern whether they should attempt an authoring action.
 
 ```json
 {
@@ -25,6 +25,7 @@ This closed set covers ordinary local authoring, branch creation and switching, 
     "allow": [
       "Bash(git add *)",
       "Bash(git commit *)",
+      "Bash(git tag *)",
       "Bash(git switch *)",
       "Bash(git reset *)",
       "Bash(git push)",
@@ -48,7 +49,9 @@ This closed set covers ordinary local authoring, branch creation and switching, 
 }
 ```
 
-Ordinary publication uses only the three exact forms `git push`, `git push origin HEAD`, and `git push -u origin HEAD`. Other remotes, refs, tag pushes, and option-bearing pushes use the normal permission path or an exact task-local rule. Commit amend and `git switch *` are intentionally allowed as routine local authoring; the agent inspects the worktree first, asks about uncommitted work, and never silently force-switches or discards changes. These permissions do not provide a security boundary against destructive switch options.
+`Bash(git tag *)` intentionally covers every local tag inspection, creation, force and deletion command, with no tag-specific ask or deny rules. The forced-tag permission boundary applies to remote force-pushes, not local tag mutation. The release workflow separately prohibits moving, editing, deleting or overwriting an existing tag as agent behavior. Every explicit tag push, host-release write, Latest edit and closure remains outside the ordinary push allows and uses the normal permission path or an exact task-local rule.
+
+Ordinary publication uses only the three exact forms `git push`, `git push origin HEAD`, and `git push -u origin HEAD`. These forms retain Git's configured `push.followTags` behavior: an ordinary push may implicitly publish a new reachable annotated tag, and no `--no-follow-tags` requirement applies to ordinary or release pushes. The unoptioned forms request neither remote tag deletion nor a forced update. Intentional remote deletion, forced refspecs, forced options, other remotes, other refs, explicit tag pushes, and other option-bearing pushes use the normal permission path or an exact task-local rule. Commit amend and `git switch *` are intentionally allowed as routine local authoring; the agent inspects the worktree first, asks about uncommitted work, and never silently force-switches or discards changes. These permissions do not provide a security boundary against destructive switch options.
 
 Commit amend, `git switch *`, and `git reset *` are intentionally allowed as routine local authoring. The agent inspects the worktree first, asks about uncommitted work, and never silently force-switches, hard-resets, or otherwise discards changes. These permissions do not provide a security boundary against destructive options; an agent can also rewrite files directly. The safeguard is the agent-agnostic worktree guidance and the person's review, not a classifier.
 
@@ -72,8 +75,10 @@ Use `.claude/settings.local.json` for a command needed only for the current task
 
 ## Exact batches for management tasks
 
-For a finite management task, draft fully literal commands and exact `Bash(...)` rules with no wildcard. The person reviews and applies the batch to `.claude/settings.local.json`; applying it is the approval. The agent then executes only those commands verbatim. A changed parameter or quoting is a different command and needs another rule.
+For a finite management task, inspect the applicable global, project and local rules and their effective result before drafting a batch. Draft fully literal commands and exact `Bash(...)` rules with no wildcard only for uncovered representable writes. Commands already covered by standing rules run unchanged under those rules without duplicate task-local entries. The person reviews and applies the batch to `.claude/settings.local.json`; applying it is the approval. The agent then executes only those commands verbatim. A changed parameter or quoting is a different command and needs another rule.
 
-A `*` anywhere in a Bash rule is a wildcard, including inside shell quotes. If a command contains one, do not describe the rule as exact: rewrite the command to avoid it or use the ordinary approval path.
+A `*` anywhere in a Bash rule is a wildcard, including inside shell quotes. If a command contains one, do not describe the rule as exact: retain its valid spelling and use the ordinary classifier/prompt path. Never broaden a rule, substitute a command, or distort a Conventional Commit message to fit settings syntax. Where the release workflow permits it and the ordinary path is unavailable, the person may run the reviewed literal command outside the agent and supply its observed result.
+
+At completion, have the person remove the current task's and every superseded task-local approval batch while preserving standing rules and unrelated local entries.
 
 See [the release workflow](../release.md) for preflight, the completed/missing action record, interruption, retry, and cleanup. Provider-specific classifier setup is separate, including [the Kimi under Claude Code note](kimi.md).
