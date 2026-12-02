@@ -8,24 +8,23 @@ Operational composition across [workflow.profile.representation profile]s, inter
 ## Structure
 
 ```
-  mixed graph         the exact outcome for one consuming root across ecosystems, joining exact
-                      native [profile_base.integration.packages.selected state]s, source revisions
-                      and content digests to exact Quoll [semantics.graph.resolution]s and
-                      cross-profile [semantics.graph.dependency] edges; it records outcomes rather
-                      than re-resolving any subgraph, and an unavailable reproducible
-                      cross-ecosystem selection fails explicitly
-  native overlay      the presence of `package.quoll.toml` on a native [package], discovered as
-                      [profile_full.composition.overlay marker] evidence and marking it as
-                      quollified and discoverable for common-graph participation; its
-                      [profile_full.composition.overlay declaration] declares the selected
-                      [workflow.profile.profile identity], language [semantics.graph.edition]
-                      identified by [profile_full.references.edition identity], co-located canonical
-                      statements and [decision]s, and only the other cross-profile joins the native
-                      ecosystem cannot supply; native manifests and resolvers remain authoritative
-                      for native [profile_base.foundation.identity], [semantics.graph.version]s,
-                      requirements, [semantics.graph.resolution] and [semantics.graph.lock]
-                      evidence, and the overlay duplicates none of them and imposes no canonical
-                      storage or publication rules
+  mixed graph     the exact outcome for one consuming root across ecosystems, joining exact native
+                  [profile_base.integration.packages.selected state]s, source revisions and content
+                  digests to exact Quoll [semantics.graph.resolution]s and cross-profile
+                  [semantics.graph.dependency] edges; it records outcomes rather than re-resolving
+                  any subgraph, and an unavailable reproducible cross-ecosystem selection fails
+                  explicitly
+  native overlay  the presence of `package.quoll.toml` on a native [package], discovered as
+                  [profile_full.composition.overlay marker] evidence and marking it as quollified
+                  and discoverable for common-graph participation; its
+                  [profile_full.composition.overlay declaration] declares the selected
+                  [workflow.profile.profile identity], language [semantics.graph.edition] identified
+                  by [profile_full.references.edition identity], co-located canonical statements and
+                  [decision]s, and only the other cross-profile joins the native ecosystem cannot
+                  supply; native manifests and resolvers remain authoritative for native
+                  [profile_base.foundation.identity], [semantics.graph.version]s, requirements,
+                  [semantics.graph.resolution] and [semantics.graph.lock] evidence, and the overlay
+                  duplicates none of them and imposes no canonical storage or publication rules
   native publication  a [package] with the [profile_base.foundation.identity], versioning and
                       publication mechanics its ecosystem requires; separately generated
                       [native publication]s of one authoritative design have separate
@@ -35,12 +34,12 @@ Operational composition across [workflow.profile.representation profile]s, inter
                       [profile_full.composition.realization record] evidence, are no ordinary
                       [semantics.graph.dependency] and prove no conformance, and a package-level
                       derivation claim covers no [profile_base.foundation.unit] it does not map
-  package sight       the [semantics.graph.package sight] composed for a semantic design context
-                      from each contributing representation's declarations: the visible
-                      [profile_base.foundation.unit]s and [profile_base.foundation.item]s retain
-                      their explicit [profile_base.integration.structure.unit identity] and
-                      [profile_base.integration.structure.attachment], and no coincident name,
-                      filename or directory merges them
+  package sight   the [semantics.graph.package sight] composed for a semantic design context from
+                  each contributing representation's declarations: the visible
+                  [profile_base.foundation.unit]s and [profile_base.foundation.item]s retain their
+                  explicit [profile_base.integration.structure.unit identity] and
+                  [profile_base.integration.structure.attachment], and no coincident name, filename
+                  or directory merges them
   public reference    a [semantics.graph.public reference] whose
                       [profile_base.integration.references.occurrence] and
                       [profile_base.foundation.target] may be read under different
@@ -62,11 +61,11 @@ Operational composition across [workflow.profile.representation profile]s, inter
                       mapping flags every suspected designation in that prose for review rather than
                       silently ignoring it
   open:
-    native overlay form  the concrete fields, declaration locations and full schema of a
-                         [native overlay], beyond its settled `package.quoll.toml` discovery marker,
-                         which wait for the first consumer needing them
-    mixed graph form     the concrete record of a [mixed graph], which waits for the first mixed
-                         [workflow.profile.semantic profile] needing it
+    native overlay form    the concrete fields, declaration locations and full schema of a
+                           [native overlay], beyond its settled `package.quoll.toml` discovery
+                           marker, which wait for the first consumer needing them
+    mixed graph form       the concrete record of a [mixed graph], which waits for the first mixed
+                           [workflow.profile.semantic profile] needing it
     native reference form  the concrete profile-neutral native-reference marker and
                            native-to-canonical designation forms used in [public reference]
                            composition, which remain open without assigning their notation to this

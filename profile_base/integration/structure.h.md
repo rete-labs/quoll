@@ -7,38 +7,37 @@ Representation-neutral structural evidence: shared [unit identity] and statement
 ## Structure
 
 ```
-  unit identity    the [foundation.identity] a provider supplies for every mapped [foundation.unit],
-                   distinct from any [foundation.identity] of the [foundation.artifact] holding its
-                   statements
-  attachment       the association of a statement in a [foundation.artifact] with the
-                   [foundation.unit] whose meaning it supplies, through [unit identity] and
-                   independently of the statement's concrete form or location or the
-                   [foundation.unit]'s structural role
-  module mapping   the identification of [foundation.module]s and their statements in a provider's
-                   [foundation.artifact]s through [unit identity] and [attachment]
+  unit identity      the [foundation.identity] a provider supplies for every mapped
+                     [foundation.unit], distinct from any [foundation.identity] of the
+                     [foundation.artifact] holding its statements
+  attachment  the association of a statement in a [foundation.artifact] with the [foundation.unit]
+              whose meaning it supplies, through [unit identity] and independently of the
+              statement's concrete form or location or the [foundation.unit]'s structural role
+  module mapping     the identification of [foundation.module]s and their statements in a provider's
+                     [foundation.artifact]s through [unit identity] and [attachment]
   interface mapping  the identification of [foundation.interface]s and their promises and freedoms
                      in a provider's [foundation.artifact]s through [unit identity] and
                      [attachment], whether named or unnamed and whether or not implementation
                      statements share the same construct
-  body mapping     the identification of [foundation.body] implementation choices in a provider's
-                   [foundation.artifact]s through [unit identity] and [attachment], including
-                   choices sharing a construct with [foundation.module] or [foundation.interface]
-                   statements
-  item mapping     the identification of [foundation.item]s and the mapping of statements in a
-                   provider's [foundation.artifact]s to those [foundation.item]s, with the provider
-                   declaring which constructs supply [foundation.item]s and at what granularity,
-                   including which local or intermediate constructs are excluded
-  design sight     the [foundation.unit]s and [foundation.item]s visible to a declared semantic
-                   design context, which may be a [foundation.module], [foundation.interface],
-                   [foundation.body] or [foundation.item] and is never a [foundation.artifact]
-  uses             the [foundation.unit]s within a context's [design sight], other than those the
-                   context itself provides, whose statements the context actually relies on, whether
-                   or not they are [foundation.interface]s
-  interface uses   the subset of [uses] landing on [foundation.interface]s, supplying the reliance
-                   evidence for dependency-inversion review
-  interface kind   the consumer or provider judgement for a mapped [foundation.interface], supplied
-                   by declared profile conventions, canonical supplements or reviewed inference and
-                   distinct from any realization relation
+  body mapping       the identification of [foundation.body] implementation choices in a provider's
+                     [foundation.artifact]s through [unit identity] and [attachment], including
+                     choices sharing a construct with [foundation.module] or [foundation.interface]
+                     statements
+  item mapping       the identification of [foundation.item]s and the mapping of statements in a
+                     provider's [foundation.artifact]s to those [foundation.item]s, with the
+                     provider declaring which constructs supply [foundation.item]s and at what
+                     granularity, including which local or intermediate constructs are excluded
+  design sight       the [foundation.unit]s and [foundation.item]s visible to a declared semantic
+                     design context, which may be a [foundation.module], [foundation.interface],
+                     [foundation.body] or [foundation.item] and is never a [foundation.artifact]
+  uses        the [foundation.unit]s within a context's [design sight], other than those the context
+              itself provides, whose statements the context actually relies on, whether or not they
+              are [foundation.interface]s
+  interface uses     the subset of [uses] landing on [foundation.interface]s, supplying the reliance
+                     evidence for dependency-inversion review
+  interface kind     the consumer or provider judgement for a mapped [foundation.interface],
+                     supplied by declared profile conventions, canonical supplements or reviewed
+                     inference and distinct from any realization relation
 ```
 
 ## Rules
