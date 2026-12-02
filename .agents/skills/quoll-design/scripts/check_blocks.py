@@ -5,10 +5,9 @@ A line holding only an opener opens a group: `ensures:`, `requires:` or `open:`,
 in a body or public header, `impl [interface]:`. Opener lines stack at one indentation, at most one
 `impl` line and one other, the `impl` line first. Items are the least indented
 lines outside a group and the lines one step more indented inside one, a group
-ending at the first line indented as its openers are; every item's
-name is followed by two spaces. Also reports an opener left at the start of a
-statement, a rule outside any group, and a rule whose group has no direction.
-Statement width and wrapping belong to `fmt.py`; this checker never rewrites source.
+ending at the first line indented as its openers are. The checker reports malformed
+openers and grouping, missing statements, and statement or continuation columns
+that differ from the shared adaptive alignment contract. It never rewrites source.
 """
 import re
 import sys
@@ -16,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from alignment import alignment_findings, analyze_view  # noqa: E402
 from quollcheck import _view_blocks, require_current_package_edition  # noqa: E402
 
 DIRECTIONS = {"ensures:", "requires:", "open:"}
@@ -35,7 +35,19 @@ def is_opener(text):
 
 
 def check_block(path, heading, block):
-    body = [(n, l) for n, l in block if l.strip()]
+    physical_items = [
+        item
+        for scope in analyze_view([line for _number, line in block], 0, len(block))
+        for item in scope.items
+    ]
+    by_opening = {block[item.lines[0]][0]: item for item in physical_items}
+    body = [
+        (n, l)
+        for n, l in block
+        if l.strip() and not l.lstrip(" ").startswith("\t")
+    ]
+    if not body:
+        return
     least = min(len(l) - len(l.lstrip(" ")) for _, l in body)
     run, group, after_run = [], None, False
     for n, l in body:
@@ -72,9 +84,15 @@ def check_block(path, heading, block):
             rest = l[indent:]
             m = re.search(r"  +", rest)
             if not m:
-                report(path, n, f"no two spaces after the name: {rest[:40]!r}")
+                item = by_opening.get(n)
+                if item is None or item.inline or not item.has_statement:
+                    report(path, n, f"no two spaces after the name: {rest[:40]!r}")
             elif rest[m.end():].split(" ", 1)[0] in DIRECTIONS:
                 report(path, n, "an opener left at the start of a statement")
+
+    for item in physical_items:
+        for index, diagnostic in alignment_findings(item, block[0][0]):
+            report(path, block[index][0], diagnostic)
 
 
 def main(arguments):

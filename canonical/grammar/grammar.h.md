@@ -22,8 +22,9 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
                       [layout.decisions]' or [layout.workspace decisions]' text are written
 
   item                a name and its statement: its first line holds the name, running to its first
-                      two spaces or to the line's end, then the statement; each later line more
-                      indented than the first continues it, the blank lines between them included
+                      run of two or more spaces or to the line's end, the statement following that
+                      whole run; each later line more indented than the first continues it, the
+                      blank lines between them included
   entry               a paragraph of a [layout.decisions] or [layout.workspace decisions], its ID a
                       mnemonic, an ASCII letter then ASCII letters, digits and hyphens, then a
                       hyphen and a number, ASCII digits after the ID's last hyphen; an active one
@@ -147,6 +148,7 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
                       its [item]s start at its least indentation; and a line less indented than its
                       group's [item]s but more than its [opener]s, or one holding an [opener]'s
                       words where none may stand, is none of these
+  column            a position in a line of a [view block]
   literal             text taken as written: a code span, a fenced block other than a [view block],
                       and a task box, `[ ]` or `[x]` opening a line of a list; within a
                       [view block], where [markdown] finds no code span, one runs from a run of
@@ -230,7 +232,6 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
                     [layout.package], taking made-up names, as `foo`, `bar`, `baz` and `qux`
 
     width           no line of a [view block] passes 100 [column]s
-    column          the statements of one [view block] start in one [column]
 
     grouped         every [item] of a Rules [view] stands in a group of `ensures:`, `requires:` or
                     `open:`, and a group of `open:` may stand in any [view]
@@ -266,6 +267,6 @@ How a canonical Quoll [layout.source file] is written, for whoever writes one, p
     own text        every [construct] is read off one [layout.source file]'s [own text], never what
                     it means, while a rule for writers, as [used], [examples] and [unique], may rest
                     on the [layout.package] and on what its writer means
-    slips           a [construct] written against [width], [grouped], [column], [no empty view] or
-                    [stated] is still the [construct] it reads as
+    slips           a [construct] written against [width], [grouped], [no empty view] or [stated] is
+                    still the [construct] it reads as
 ```

@@ -7,6 +7,7 @@ implements = ["profile_base.integration.references", "profile_base.integration.s
 default = "default"
 layout = "layout.default"
 grammar = "grammar.default"
+"grammar.alignment" = "grammar.alignment"
 +++
 The canonical Quoll realization: where each thing of a canonical [package] or [workspace] is written and at which [place], the [canonical sight] and [reference] rules, canonical publication and [canonical resolution], the checks joining [layout.source file]s and [grammar.construct]s to consumer meaning, every [problem] at its [place], and the public semantic [pair]s implementing [profile_base.integration.references], [profile_base.integration.structure], [profile_base.integration.packages], [profile_full.intent], [profile_full.design], [profile_full.references], [profile_full.publication] and [profile_full.composition].
 
@@ -320,8 +321,9 @@ The canonical Quoll realization: where each thing of a canonical [package] or [w
                       finds it: a `requires:` rule of the [module]s providing a
                       [layout.source file], [grammar.construct] or [item], or of these items,
                       broken, at the [place] of each thing breaking it; what was written remains
-                      read as written under [grammar.slips], while breach of review practice is a
-                      reviewer or checker concern rather than this kind of problem
+                      read as written under [grammar.slips] and [grammar.alignment.alignment slips],
+                      while breach of review practice is a reviewer or checker concern rather than
+                      this kind of problem
   open:
     native reference join  the concrete [occurrence discovery] and delegation join by which a marked
                            native [reference] in a canonical supplement reaches the selected native
