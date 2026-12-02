@@ -1298,7 +1298,7 @@ class CrossPackageGraphCase(PackageFixtures, unittest.TestCase):
                 ),
                 "modules.quoll.toml": "modules = []\n",
                 "package.lock.quoll.toml": "dependencies = []\n",
-                f"{name}.h.md": self.with_kind('+++\nimplementation = "self"\nincludes = ["base"]\n[exposes]\n' + f'api = "{target}"\n' + '+++\n## Structure\n```\n' + f'  {direct}    direct contract\n' + '```\n'),
+                f"{name}.h.md": self.with_kind('+++\nimplementation = "self"\nincludes = ["base"]\n[exposes]\n' + f'api = "{target}"\n' + '+++\n## Structure\n```\n' + f'  {direct}    direct contract\n' + '```\n' + ('Local [default.terminal].\n' if index + 1 == depth else '')),
                 "base.h.md": self.with_kind(f'+++\nimplementation = "self"\n+++\n## Structure\n```\n  inherited{index}    inherited contract\n```\n'),
             }
             for relative, text in files.items():
@@ -1344,11 +1344,26 @@ class CrossPackageGraphCase(PackageFixtures, unittest.TestCase):
             self.assertEqual(f"{terminal_package.name}.h.md", exposure.target.source.path)
         terminal_root = terminal_package.module_map[""]
         terminal_checker = _SemanticChecker(terminal_package, ())
-        self.assertEqual([], [str(finding) for finding in terminal_checker.run()])
-        terminal_resolution = terminal_checker.resolver_for(terminal_root.header, terminal_root).resolve("default.terminal")
+        terminal_findings = terminal_checker.run()
+        self.assertEqual([], [str(finding) for finding in terminal_findings])
+        self.assertNotIn("semantic.default-item-path", {finding.rule for finding in terminal_findings})
+        terminal_resolver = terminal_checker.resolver_for(terminal_root.header, terminal_root)
+        terminal_resolution = terminal_resolver.resolve("default.terminal")
         self.assertEqual("ok", terminal_resolution.status)
         self.assertEqual("terminal", terminal_resolution.targets[0].name)
         self.assertEqual(terminal_identity, f"{terminal_package.id}:source:{terminal_resolution.targets[0].source.path}")
+        named_resolution = terminal_resolver.resolve(f"{terminal_package.name}.terminal")
+        self.assertEqual("unresolved", named_resolution.status)
+        terminal_sites = [
+            resolution
+            for site, resolution in terminal_checker.resolved_sites
+            if site.reference == "default.terminal"
+        ]
+        self.assertEqual(1, len(terminal_sites))
+        self.assertEqual(
+            {terminal_checker._target_key(target) for target in terminal_resolution.targets},
+            {terminal_checker._target_key(target) for target in terminal_sites[0].targets},
+        )
 
     def test_same_name_alias_diamond_preserves_exact_public_unit_branches(self) -> None:
         variants = (

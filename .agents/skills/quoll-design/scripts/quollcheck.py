@@ -3492,8 +3492,43 @@ class _SemanticChecker:
             if resolution.status != "ok":
                 continue
             self.resolved_sites.append((site, resolution))
+            self._review_default_item_path(site, resolution, resolver)
             if site.context == "interface" and any(target.kind in {"body-item", "decision"} for target in resolution.targets):
                 self.error("semantic.independent", site.source, site.reference, "interface reference lands on a body item or decision", site.line)
+
+    def _review_default_item_path(
+        self,
+        site: _SemanticSite,
+        resolution: _SemanticResolution,
+        resolver: _SemanticResolver,
+    ) -> None:
+        if site.context == "workspace decision":
+            return
+        parts = [part.strip() for part in site.reference.split(".")]
+        if len(parts) != 2 or parts[0] != "default" or not parts[1] or "default" in resolver.aliases:
+            return
+        default = self.model.default_interface(site.module)
+        if default is None:
+            return
+        default_items = {self._target_key(target) for target in self.model.interface_items(default)}
+        if not any(self._target_key(target) in default_items for target in resolution.targets):
+            return
+        suggestion = f"{site.module.name}.{parts[1]}"
+        named = resolver.resolve(suggestion, item=site.item)
+        if named.status != "ok" or not named.targets:
+            return
+        original_identities = {self._target_key(target) for target in resolution.targets}
+        named_identities = {self._target_key(target) for target in named.targets}
+        if original_identities != named_identities:
+            return
+        self.findings.append(Finding(
+            "semantic.default-item-path",
+            "review",
+            site.source.path,
+            site.reference,
+            f"prefer module-named collapsed path [{suggestion}]; both forms resolve to the same target",
+            site.line,
+        ))
 
     def _hidden_dependency(self, reference: str) -> bool:
         parts = reference.split(".")

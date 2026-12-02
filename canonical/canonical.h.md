@@ -262,6 +262,15 @@ The canonical Quoll realization: where each thing of a canonical [package] or [w
              `default.item`, module/exposure-collapsed `module.item` and existing public collapsed
              forms remain explicit paths, no `module.default.item` path is introduced, and
              direct-versus-collapsed or other ambiguity fails rather than precedence selecting;
+             where `default.item` and a module-named collapsed `module.item` lawfully resolve to the
+             same [default interface] [item], canonical source prefers the latter, both retaining
+             identical [profile_base.integration.references.target identity]; `default.item` remains
+             valid where no module-named path is available, this authoring preference being neither
+             resolver precedence nor a validity prohibition; review reports the nonpreferred
+             `default.item` as a non-error finding, visible in review output without failing an
+             ordinary non-review check; no finding applies where the module-named path is
+             unavailable, ambiguous, out of [canonical sight] or resolves to another target, or
+             where the [reference] already uses the named or a valid bare form;
              after an [interface], a name designates one of its [item]s or the realization half of
              [profile_full.design.pair evidence]; an explicit or derived [alias] first segment
              supplies its target, with no later segment after a dependency, member [package],
