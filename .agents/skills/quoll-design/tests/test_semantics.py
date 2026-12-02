@@ -373,6 +373,289 @@ class ResolutionCase(PackageFixtures, unittest.TestCase):
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
 
 
+class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
+    def test_interface_pool_is_current_direct_and_included_items_only(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": """\
+                ## Structure
+                ```
+                  default_item    [named_only]
+                ```
+                """,
+            "mod/api.h.md": """\
+                +++
+                includes = ["base"]
+                [aliases]
+                unrelated_alias = "default.default_item"
+                +++
+                ## Structure
+                ```
+                  local         [local] [included] [transitive] [default_item] [other_item] [secret_item] [default.default_item] [other.other_item] [secret.secret_item] [unrelated_alias]
+                  named_only    current
+                ```
+                """,
+            "mod/base.h.md": '+++\nincludes = ["deep"]\n+++\n## Structure\n```\n  included    base\n```\n',
+            "mod/deep.h.md": "## Structure\n```\n  transitive    deep\n```\n",
+            "mod/other.h.md": "## Structure\n```\n  other_item        other\n  unrelated_alias   unrelated\n```\n",
+            "mod/secret.private.h.md": "## Structure\n```\n  secret_item    private\n```\n",
+        })
+        findings = self.findings(package)
+        self.assertEqual(
+            [
+                ("mod/api.h.md", "default_item"),
+                ("mod/api.h.md", "other_item"),
+                ("mod/api.h.md", "secret_item"),
+                ("mod/mod.h.md", "named_only"),
+            ],
+            sorted(
+                (finding.path, finding.subject)
+                for finding in findings
+                if finding.rule == "semantic.resolved"
+            ),
+            [str(finding) for finding in findings],
+        )
+        self.assertNotIn("semantic.ambiguous", {finding.rule for finding in findings})
+        self.assertNotIn("semantic.alias-unique", {finding.rule for finding in findings})
+        evidence, targets = self.target_sites(package)
+        self.assertFalse(evidence.complete)
+        expected = {
+            "local": {f"{PID}:item:mod:api:local"},
+            "included": {f"{PID}:item:mod:base:included"},
+            "transitive": {f"{PID}:item:mod:deep:transitive"},
+            "default.default_item": {f"{PID}:item:mod:mod:default_item"},
+            "other.other_item": {f"{PID}:item:mod:other:other_item"},
+            "secret.secret_item": {f"{PID}:item:mod:secret:secret_item"},
+            "unrelated_alias": {f"{PID}:item:mod:mod:default_item"},
+        }
+        for reference, identity in expected.items():
+            with self.subTest(reference=reference):
+                self.assertEqual(identity, targets[reference])
+        for reference in ("default_item", "other_item", "secret_item", "named_only"):
+            self.assertNotIn(reference, targets)
+
+    def test_same_name_in_an_unrelated_interface_does_not_make_current_item_ambiguous(self) -> None:
+        package = self.make({
+            "mod/api.h.md": "## Structure\n```\n  shared    [shared]\n```\n",
+            "mod/other.h.md": "## Structure\n```\n  shared    other\n```\n",
+        })
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        evidence, targets = self.target_sites(package)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertEqual({f"{PID}:item:mod:api:shared"}, targets["shared"])
+
+    def test_body_pair_scope_belongs_to_the_containing_item(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": "## Structure\n```\n  default_item      default\n  default_pair      default pair\n  default_for_one   default for one\n```\n",
+            "mod/one.h.md": """\
+                +++
+                includes = ["one_base"]
+                +++
+                ## Structure
+                ```
+                  one_pair          pair
+                  one_item          one
+                  one_only          one only
+                  one_for_default   one for default
+                  one_for_two       one for two
+                ```
+                """,
+            "mod/one_base.h.md": '+++\nincludes = ["one_deep"]\n+++\n## Structure\n```\n  included_one    included\n```\n',
+            "mod/one_deep.h.md": "## Structure\n```\n  deep_one    deep\n```\n",
+            "mod/two.h.md": "## Structure\n```\n  two_pair      pair\n  two_item      two\n  two_for_one   two for one\n  one_item      unrelated duplicate\n```\n",
+            "mod/mod.body.md": """\
+                +++
+                implements = ["one", "two"]
+                +++
+                ## Flow
+                ```
+                  body_only    [body_only] [default_item] [one_only] [two_item] [default.default_item] [one.one_only] [two.two_item]
+                  impl [default]:
+                    default_pair    [default_item] [one_for_default]
+                  impl [one]:
+                    one_pair    [one_item] [included_one] [deep_one] [two_for_one] [default_for_one] [body_only] [one.one_item] [two.two_item]
+                  impl [two]:
+                    two_pair    [two_item] [one_for_two] [body_only]
+                ```
+                """,
+        })
+        findings = self.findings(package)
+        self.assertEqual(
+            {
+                "default_for_one",
+                "default_item",
+                "one_for_default",
+                "one_for_two",
+                "one_only",
+                "two_for_one",
+                "two_item",
+            },
+            {
+                finding.subject
+                for finding in findings
+                if finding.rule == "semantic.resolved"
+            },
+            [str(finding) for finding in findings],
+        )
+        self.assertEqual(7, sum(finding.rule == "semantic.resolved" for finding in findings))
+        self.assertNotIn("semantic.ambiguous", {finding.rule for finding in findings})
+        _evidence, targets = self.target_sites(package)
+        expected = {
+            "body_only": {f"{PID}:body-item:mod:body_only"},
+            "default_item": {f"{PID}:item:mod:mod:default_item"},
+            "one_item": {f"{PID}:item:mod:one:one_item"},
+            "included_one": {f"{PID}:item:mod:one_base:included_one"},
+            "deep_one": {f"{PID}:item:mod:one_deep:deep_one"},
+            "two_item": {f"{PID}:item:mod:two:two_item"},
+            "default.default_item": {f"{PID}:item:mod:mod:default_item"},
+            "one.one_only": {f"{PID}:item:mod:one:one_only"},
+            "one.one_item": {f"{PID}:item:mod:one:one_item"},
+            "two.two_item": {f"{PID}:item:mod:two:two_item"},
+        }
+        for reference, identity in expected.items():
+            with self.subTest(reference=reference):
+                self.assertEqual(identity, targets[reference])
+
+    def test_public_consumer_pair_does_not_gain_provider_items(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": """\
+                +++
+                includes = ["own_base"]
+                implements = ["api"]
+                +++
+                ## Structure
+                ```
+                  local    own
+                  impl [api]:
+                    mapping    [local] [own_included] [provided_only] [included_provider] [api.provided_only] [api.included_provider]
+                ```
+                """,
+            "mod/own_base.h.md": "## Structure\n```\n  own_included    own included\n```\n",
+            "mod/api.h.md": '+++\nkind = "provider"\nincludes = ["provider_base"]\n+++\n## Structure\n```\n  mapping         pair\n  provided_only   provider\n```\n',
+            "mod/provider_base.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  included_provider    included\n```\n',
+        })
+        findings = self.findings(package)
+        self.assertEqual(
+            ["included_provider", "provided_only"],
+            sorted(
+                finding.subject
+                for finding in findings
+                if finding.rule == "semantic.resolved"
+            ),
+            [str(finding) for finding in findings],
+        )
+        self.assertEqual(2, len(findings), [str(finding) for finding in findings])
+        _evidence, targets = self.target_sites(package)
+        self.assertEqual({f"{PID}:item:mod:mod:local"}, targets["local"])
+        self.assertEqual({f"{PID}:item:mod:own_base:own_included"}, targets["own_included"])
+        self.assertEqual({f"{PID}:item:mod:api:provided_only"}, targets["api.provided_only"])
+        self.assertEqual(
+            {f"{PID}:item:mod:provider_base:included_provider"},
+            targets["api.included_provider"],
+        )
+        self.assertNotIn("provided_only", targets)
+        self.assertNotIn("included_provider", targets)
+
+    def test_module_decision_pool_is_body_default_and_decision_ids(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\n## Structure\n```\n  default_item    default\n```\n',
+            "mod/base.h.md": "## Structure\n```\n  included_item    included\n```\n",
+            "mod/api.h.md": "## Structure\n```\n  named_item        named\n  unrelated_item    unrelated\n```\n",
+            "mod/mod.body.md": "## Flow\n```\n  body_only    body\n```\n",
+            "mod/mod.decisions.md": """\
+                +++
+                [aliases]
+                unrelated_item = "default.default_item"
+                +++
+                **D-1. Scoped decision**
+                *Stated by* [default_item], [included_item], [body_only], [api.named_item], and [default.default_item]
+                *Because* [named_item] is outside the bare pool, [unrelated_item] is an alias, and D-2 plus [D-2] name the other decision.
+
+                **D-2. Other**
+                *Stated by* [default_item]
+                """,
+        })
+        findings = self.findings(package)
+        self.assertEqual(
+            [("mod/mod.decisions.md", "named_item")],
+            [
+                (finding.path, finding.subject)
+                for finding in findings
+                if finding.rule == "semantic.resolved"
+            ],
+            [str(finding) for finding in findings],
+        )
+        self.assertNotIn("semantic.alias-unique", {finding.rule for finding in findings})
+        _evidence, targets = self.target_sites(package)
+        expected = {
+            "default_item": {f"{PID}:item:mod:mod:default_item"},
+            "included_item": {f"{PID}:item:mod:base:included_item"},
+            "body_only": {f"{PID}:body-item:mod:body_only"},
+            "api.named_item": {f"{PID}:item:mod:api:named_item"},
+            "default.default_item": {f"{PID}:item:mod:mod:default_item"},
+            "unrelated_item": {f"{PID}:item:mod:mod:default_item"},
+            "D-2": {f"{PID}:decision:mod:D-2"},
+        }
+        for reference, identity in expected.items():
+            with self.subTest(reference=reference):
+                self.assertEqual(identity, targets[reference])
+        self.assertNotIn("named_item", targets)
+
+    def test_body_aliases_use_file_scope_but_collide_with_every_pair_pool(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": "## Structure\n```\n  default_item    default\n```\n",
+            "mod/one.h.md": "## Structure\n```\n  pair_one    pair\n  one_item    one\n```\n",
+            "mod/two.h.md": "## Structure\n```\n  pair_two    pair\n  two_item    two\n```\n",
+            "mod/unused.h.md": "## Structure\n```\n  unrelated    unrelated\n```\n",
+            "mod/mod.body.md": """\
+                +++
+                implements = ["one", "two"]
+                [aliases]
+                escaped = "one_item"
+                two_item = "default.default_item"
+                unrelated = "default.default_item"
+                [use]
+                "default" = ["default_item"]
+                +++
+                ## Flow
+                ```
+                  impl [one]:
+                    pair_one    [two_item] [unrelated] [default_item]
+                  impl [two]:
+                    pair_two    implementation
+                ```
+                """,
+        })
+        findings = self.findings(package)
+        self.assertEqual(
+            {
+                ("semantic.alias-target", "escaped"),
+                ("semantic.alias-unique", "two_item"),
+            },
+            {(finding.rule, finding.subject) for finding in findings},
+            [str(finding) for finding in findings],
+        )
+        _evidence, targets = self.target_sites(package)
+        for reference in ("two_item", "unrelated", "default_item"):
+            with self.subTest(reference=reference):
+                self.assertEqual({f"{PID}:item:mod:mod:default_item"}, targets[reference])
+
+    def test_qualified_ancestor_private_item_retains_sight_and_identity(self) -> None:
+        package = self.make(
+            {
+                "parent/secret.private.h.md": "## Structure\n```\n  hidden    private\n```\n",
+                "parent/child/child.h.md": "Qualified [parent.secret.hidden].\n",
+            },
+            modules=("parent", "parent/child"),
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        evidence, targets = self.target_sites(package)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertEqual(
+            {f"{PID}:item:parent:secret:hidden"},
+            targets["parent.secret.hidden"],
+        )
+
+
 class ExposureCase(PackageFixtures, unittest.TestCase):
     def natural_package(self, *, name: str = "demo", root: Path | None = None) -> Package:
         return self.make(
@@ -2270,6 +2553,35 @@ class AliasCase(PackageFixtures, unittest.TestCase):
         )
         return load_package(self.root)
 
+    def test_workspace_decisions_have_no_bare_member_item_namespace(self) -> None:
+        package = self.workspace("""\
+            **W-1. Public paths only**
+            *Because* [open] and [run] have no bare target, while [member.open], [member.default.open], and [member.api.run] retain their public targets.
+            """)
+        findings = self.findings(package)
+        self.assertEqual(
+            {"open", "run"},
+            {
+                finding.subject
+                for finding in findings
+                if finding.rule == "semantic.resolved"
+            },
+            [str(finding) for finding in findings],
+        )
+        evidence, targets = self.target_sites(package)
+        self.assertFalse(evidence.complete)
+        self.assertEqual(
+            {"pkg:quoll/example.com/member:item::member:open"},
+            targets["member.open"],
+        )
+        self.assertEqual(targets["member.open"], targets["member.default.open"])
+        self.assertEqual(
+            {"pkg:quoll/example.com/member:item::api:run"},
+            targets["member.api.run"],
+        )
+        self.assertNotIn("open", targets)
+        self.assertNotIn("run", targets)
+
     def test_workspace_decision_aliases_use_member_public_roots(self) -> None:
         package = self.workspace("""\
             +++
@@ -2787,6 +3099,21 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
         evidence = dependent_site_evidence(package)
         self.assertFalse(evidence.complete)
         self.assertIn("malformed or absent front bindings", "\n".join(evidence.limits))
+    def test_body_pair_edition_binding_stays_fixed_and_exclusion_restores_item(self) -> None:
+        for prelude, expected in (
+            (None, "edition:0.7.0:semantics.design.module"),
+            ("prelude = []\n", f"{PID}:item:mod:mod:module"),
+        ):
+            with self.subTest(prelude=prelude):
+                front = f"+++\n{prelude or ''}+++\n"
+                package = self.make({
+                    "mod/mod.h.md": "## Structure\n```\n  pair      pair\n  module    interface item\n```\n",
+                    "mod/mod.body.md": front + "## Flow\n```\n  impl [default]:\n    pair    [module]\n```\n",
+                })
+                self.assertEqual([], [str(finding) for finding in self.findings(package)])
+                evidence, targets = self.target_sites(package)
+                self.assertTrue(evidence.complete, evidence.limits)
+                self.assertEqual({expected}, targets["module"])
 
 
 class UseAliasCase(PackageFixtures, unittest.TestCase):
@@ -3704,6 +4031,107 @@ class ProseCase(PackageFixtures, unittest.TestCase):
         self.assertEqual(1, len(findings), [str(finding) for finding in findings])
         self.assertEqual("mod/mod.h.md", findings[0].path)
         self.assertIn("[content hash]", findings[0].detail)
+
+    def test_pair_visible_compound_uses_occurrence_scope(self) -> None:
+        for occurrence, suggestion in (
+            ("own", "shared thing"),
+            ("outside", "one.shared thing"),
+            ("other", "one.shared thing"),
+        ):
+            with self.subTest(occurrence=occurrence):
+                statements = {
+                    "outside": "nothing",
+                    "own": "[shared thing]",
+                    "other": "nothing",
+                }
+                statements[occurrence] = "mentions shared thing" + (
+                    " and [shared thing]" if occurrence == "own" else ""
+                )
+                package = self.make({
+                    "mod/one.h.md": "## Structure\n```\n  pair one      pair\n  shared thing  shared\n```\n",
+                    "mod/two.h.md": "## Structure\n```\n  pair two    pair\n```\n",
+                    "mod/mod.body.md": f"""\
+                        +++
+                        implements = ["one", "two"]
+                        +++
+                        ## Flow
+                        ```
+                          outside item    {statements["outside"]}
+                          impl [one]:
+                            pair one    {statements["own"]}
+                          impl [two]:
+                            pair two    {statements["other"]}
+                        ```
+                        """,
+                })
+                self.assertEqual([], [str(finding) for finding in self.findings(package)])
+                evidence, targets = self.target_sites(package)
+                self.assertTrue(evidence.complete, evidence.limits)
+                self.assertEqual(
+                    {f"{PID}:item:mod:one:shared thing"},
+                    targets["shared thing"],
+                )
+                findings = [
+                    finding
+                    for finding in prose_findings(package)
+                    if finding.rule == "prose.bare-compound"
+                ]
+                self.assertEqual(1, len(findings), [str(finding) for finding in findings])
+                finding = findings[0]
+                self.assertEqual("error", finding.severity)
+                self.assertEqual("shared thing", finding.subject)
+                self.assertIn(f"write [{suggestion}]", finding.detail)
+                self.assertIn("occurrence count 1", finding.detail)
+
+                path = self.root / finding.path
+                lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+                lines[finding.line - 1] = lines[finding.line - 1].replace(
+                    "shared thing", f"[{suggestion}]", 1
+                )
+                path.write_text("".join(lines), encoding="utf-8")
+                corrected = load_package(self.root)
+                self.assertEqual([], [str(finding) for finding in self.findings(corrected)])
+                evidence = dependent_site_evidence(corrected)
+                self.assertTrue(evidence.complete, evidence.limits)
+                site = next(
+                    site
+                    for site in evidence.sites
+                    if site.path == finding.path
+                    and site.line == finding.line
+                    and site.reference == suggestion
+                )
+                self.assertEqual(f"{PID}:item:mod:one:shared thing", site.target)
+
+    def test_sibling_item_review_suggests_resolvable_qualified_path(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": "A named_item in prose.\n",
+            "mod/api.h.md": "## Structure\n```\n  named_item    named\n```\n",
+        })
+        findings = [
+            finding
+            for finding in prose_findings(package, review=True)
+            if finding.rule == "prose.bare-word" and finding.subject == "named_item"
+        ]
+        self.assertEqual(1, len(findings), [str(finding) for finding in findings])
+        finding = findings[0]
+        self.assertEqual("review", finding.severity)
+        self.assertEqual(
+            "ambiguous bare item name; write [api.named_item] if this use names the item; occurrence count 1",
+            finding.detail,
+        )
+        self.assertNotIn("write [named_item]", finding.detail)
+
+        path = self.root / finding.path
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("named_item", "[api.named_item]", 1), encoding="utf-8")
+        corrected = load_package(self.root)
+        self.assertEqual([], [str(finding) for finding in self.findings(corrected)])
+        evidence, targets = self.target_sites(corrected)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertEqual(
+            {f"{PID}:item:mod:api:named_item"},
+            targets["api.named_item"],
+        )
 
     def test_foreign_bare_compound_uses_an_allowed_qualified_direction(self) -> None:
         package = self.make(

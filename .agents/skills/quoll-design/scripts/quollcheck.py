@@ -1558,6 +1558,7 @@ class _SemanticSite:
     context: str
     owner: _SemanticInterface | None = None
     in_item: bool = False
+    item: Item | None = None
 
 
 @dataclass
@@ -1971,6 +1972,7 @@ class _SemanticResolver:
         allow_parent: bool = False,
         relation: bool = False,
         alias_stack: tuple[str, ...] = (),
+        item: Item | None = None,
     ) -> _SemanticResolution:
         parts = [part.strip() for part in self._reference_parts(reference)]
         if (
@@ -1985,6 +1987,7 @@ class _SemanticResolver:
                 allow_parent=allow_parent,
                 relation=relation,
                 alias_stack=alias_stack,
+                item=item,
             )
         if len(parts) > 1 and parts[0] == self.model.package.name:
             root = next(
@@ -2016,6 +2019,7 @@ class _SemanticResolver:
             allow_parent=allow_parent,
             relation=relation,
             alias_stack=alias_stack,
+            item=item,
         )
 
     def _resolve_structural(
@@ -2026,6 +2030,7 @@ class _SemanticResolver:
         allow_parent: bool = False,
         relation: bool = False,
         alias_stack: tuple[str, ...] = (),
+        item: Item | None = None,
     ) -> _SemanticResolution:
         parts = [part.strip() for part in self._reference_parts(reference)]
         if not reference or any(not part for part in parts):
@@ -2037,7 +2042,7 @@ class _SemanticResolver:
             if len(base.targets) != 1:
                 return _SemanticResolution(status="ambiguous", detail="alias does not identify one target")
             return self._continue(base.targets[0], parts[1:], edition=base.edition)
-        candidates = self._first_candidates(parts, include_implemented, allow_parent)
+        candidates = self._first_candidates(parts, include_implemented, allow_parent, item)
         visible = [target for target in candidates if self._visible(target, include_implemented, allow_parent)]
         if candidates and not visible:
             return _SemanticResolution(status="sight", detail="target exists but is outside the module's sight")
@@ -2066,6 +2071,7 @@ class _SemanticResolver:
         parts: list[str],
         include_implemented: bool,
         allow_parent: bool,
+        item: Item | None,
     ) -> list[_SemanticTarget]:
         name = parts[0]
         if self.context == "workspace decision":
@@ -2079,27 +2085,44 @@ class _SemanticResolver:
             return members
         root_default_path = self.module.path == "" and len(parts) > 1 and parts[1] == "default"
         own_interfaces = self.model.by_module.get(self.module.path, [])
-        if self.context == "interface":
+        if self.context == "interface" and self.owner is not None:
             items = [
                 target
-                for interface in own_interfaces
-                for target in self.model.interface_items(interface)
+                for target in self.model.interface_items(self.owner)
                 if target.name == name
             ]
             if items:
                 return items
-        elif self.context in {"body", "decision"}:
+        elif self.context == "body":
             items = [target for target in self.model.body_items.get(self.module.path, []) if target.name == name]
             if items:
                 return items
-            interface_items = [
-                target
-                for interface in own_interfaces
-                for target in self.model.interface_items(interface)
-                if target.name == name
-            ]
-            if interface_items:
-                return interface_items
+            pair_interface = (
+                self.model.pair_interfaces.get((self.source.path, id(item)))
+                if item is not None and item.impl is not None
+                else None
+            )
+            if pair_interface is not None:
+                interface_items = [
+                    target
+                    for target in self.model.interface_items(pair_interface)
+                    if target.name == name
+                ]
+                if interface_items:
+                    return interface_items
+        elif self.context == "decision":
+            items = [target for target in self.model.body_items.get(self.module.path, []) if target.name == name]
+            if items:
+                return items
+            default = self.model.default_interface(self.module)
+            if default is not None:
+                interface_items = [
+                    target
+                    for target in self.model.interface_items(default)
+                    if target.name == name
+                ]
+                if interface_items:
+                    return interface_items
         interfaces = [
             self._interface_target(interface)
             for interface in own_interfaces
@@ -3314,9 +3337,19 @@ class _SemanticChecker:
         names = {selector.id.rsplit("/", 1)[-1] for selector in self.package.dependencies}
         for interface in self.model.by_module.get(resolver.module.path, []):
             names.add("default" if interface.default else interface.name)
-            names.update(target.name for target in self.model.interface_items(interface))
+            if (
+                resolver.context == "interface" and interface is resolver.owner
+            ) or (
+                resolver.context == "decision" and interface.default
+            ):
+                names.update(target.name for target in self.model.interface_items(interface))
         if resolver.context in {"body", "decision"}:
             names.update(target.name for target in self.model.body_items.get(resolver.module.path, []))
+        if resolver.context == "body":
+            for item in resolver.source.items:
+                pair_interface = self.model.pair_interfaces.get((resolver.source.path, id(item)))
+                if pair_interface is not None:
+                    names.update(target.name for target in self.model.interface_items(pair_interface))
         if resolver.context == "decision":
             names.update(target.name for target in self.model.decisions.get(resolver.module.path, []))
         for target in self.model.modules.values():
@@ -3399,8 +3432,26 @@ class _SemanticChecker:
                         physical = line + offset
                         if physical in relation_lines:
                             continue
-                        in_item = any(item.line <= physical <= item.end_line for item in source.items)
-                        sites.append(_SemanticSite(source, module, reference, physical, context, owner, in_item))
+                        containing_item = next(
+                            (
+                                item
+                                for item in source.items
+                                if item.line <= physical <= item.end_line
+                            ),
+                            None,
+                        )
+                        sites.append(
+                            _SemanticSite(
+                                source,
+                                module,
+                                reference,
+                                physical,
+                                context,
+                                owner,
+                                containing_item is not None,
+                                containing_item,
+                            )
+                        )
                 if source.kind in {"decisions", "workspace decisions"}:
                     mnemonic = self._decision_file_mnemonic(source)
                     if mnemonic is not None:
@@ -3416,7 +3467,7 @@ class _SemanticChecker:
     def _resolve_sites(self) -> None:
         for site in self._sites():
             resolver = self.resolver_for(site.source, site.module)
-            resolution = resolver.resolve(site.reference)
+            resolution = resolver.resolve(site.reference, item=site.item)
             if resolution.status == "unresolved":
                 hidden = self._hidden_dependency(site.reference)
                 if hidden:
@@ -5846,6 +5897,7 @@ def _item_reference(
     checker: _SemanticChecker,
     source: SourceFile,
     compound: str,
+    line: int,
     reference_graph: dict[_SemanticInterface, set[_SemanticInterface]],
 ) -> str | None:
     """Return a visible reference spelling that preserves dependency direction."""
@@ -5854,6 +5906,10 @@ def _item_reference(
     resolver = checker.resolver_for(source, module)
     owner = checker.model.by_source.get(source.path)
     declared_uses = checker.declared_uses.get(module.path)
+    containing_item = next(
+        (item for item in source.items if item.line <= line <= item.end_line),
+        None,
+    )
     references = [compound]
     if source.kind == "workspace decisions":
         for member in checker.workspace_members:
@@ -5864,11 +5920,11 @@ def _item_reference(
                 references.append(f"{member.name}.{public_path}")
                 references.append(f"{member.id}.{public_path}")
     for interface in checker.model.interfaces:
-        if interface.module is module or not any(
-            item.name == compound for item in interface.source.items
-        ):
+        if not any(item.name == compound for item in interface.source.items):
             continue
-        if interface.module.path == "":
+        if interface.module is module:
+            prefix = "default" if interface.default else interface.name
+        elif interface.module.path == "":
             prefix = checker.package.name if interface.default else interface.name
         else:
             prefix = interface.module.name
@@ -5879,7 +5935,7 @@ def _item_reference(
     candidates = dict.fromkeys(references)
     ordered = sorted(candidates) if source.kind == "workspace decisions" else candidates
     for reference in ordered:
-        resolution = resolver.resolve(reference)
+        resolution = resolver.resolve(reference, item=containing_item)
         if resolution.status != "ok":
             continue
         targets = [
@@ -5943,9 +5999,6 @@ def _bare_candidates(package: Package, review: bool) -> list[Finding]:
             masked = _mask_prose(region)
             candidates: list[_BareCandidate] = []
             for name in compounds:
-                reference = _item_reference(checker, source, name, reference_graph)
-                if reference is None:
-                    continue
                 words = re.split(r"[ -]+", name.strip())
                 final_forms = _word_forms(words[-1])
                 expression = r"[ -]".join(
@@ -5958,6 +6011,9 @@ def _bare_candidates(package: Package, review: bool) -> list[Finding]:
                     if any(start < match.end() and match.start() < end for start, end in definitions):
                         continue
                     line = base_line + masked.count("\n", 0, match.start())
+                    reference = _item_reference(checker, source, name, line, reference_graph)
+                    if reference is None:
+                        continue
                     candidates.append(
                         _BareCandidate(
                             match.start(),
@@ -5974,7 +6030,6 @@ def _bare_candidates(package: Package, review: bool) -> list[Finding]:
                     )
             if review:
                 for name in singles:
-                    suggestion = _item_reference(checker, source, name, reference_graph) or name
                     expression = "(?:" + "|".join(map(re.escape, _word_forms(name))) + ")"
                     pattern = re.compile(rf"(?<![\w-]){expression}(?![\w-])")
                     for match in pattern.finditer(masked):
@@ -5983,6 +6038,10 @@ def _bare_candidates(package: Package, review: bool) -> list[Finding]:
                         if any(start < match.end() and match.start() < end for start, end in definitions):
                             continue
                         line = base_line + masked.count("\n", 0, match.start())
+                        suggestion = _item_reference(checker, source, name, line, reference_graph)
+                        detail = "ambiguous bare item name"
+                        if suggestion is not None:
+                            detail += f"; write [{suggestion}] if this use names the item"
                         candidates.append(
                             _BareCandidate(
                                 match.start(),
@@ -5992,7 +6051,7 @@ def _bare_candidates(package: Package, review: bool) -> list[Finding]:
                                     "review",
                                     source.path,
                                     name,
-                                    f"ambiguous bare item name; write [{suggestion}] if this use names the item",
+                                    detail,
                                     line,
                                 ),
                             )

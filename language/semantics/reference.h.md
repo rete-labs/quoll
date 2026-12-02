@@ -19,8 +19,13 @@ Representation-neutral [reference] meaning: interpretation of [profile_base.inte
              [profile_full.design.pair target identity] identifying a jointly carried
              [profile_base.foundation.target]; its meaning and [profile_base.foundation.target]
              [profile_base.foundation.identity] are independent of where its occurrence or
-             [profile_base.foundation.target] is stored, and a shortened designation is contextual
-             only where it leaves one possible [profile_base.foundation.target]
+             [profile_base.foundation.target] is stored; a shortened designation is contextual only
+             where it leaves one possible [profile_base.foundation.target], ordinary unqualified
+             [profile_base.foundation.item] lookup ranging only over the
+             [profile_base.foundation.item]s its context supplies for bare designation and every
+             other [profile_base.foundation.item] requiring a qualified path; this designation
+             scope neither adds to nor narrows
+             [profile_base.integration.references.reference sight]
 ```
 
 ## Rules
@@ -35,6 +40,9 @@ Representation-neutral [reference] meaning: interpretation of [profile_base.inte
               [profile_full.references.alias resolution] and
               [profile_full.references.selected bindings], supply no exception to that rule; an
               ambiguous or unsupported designation fails explicitly rather than being settled by
-              storage, spelling or precedence, and no rule infers a common
-              [profile_base.foundation.identity] across independent renames
+              storage, spelling or precedence; restricting a context's bare
+              [profile_base.foundation.item] candidates changes neither
+              [profile_base.integration.references.reference sight] nor the target of a qualified
+              designation, and no rule infers a common [profile_base.foundation.identity] across
+              independent renames
 ```

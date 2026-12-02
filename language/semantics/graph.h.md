@@ -135,6 +135,10 @@ Representation-neutral publication and trust interpreted from base [profile_base
                       adds no ordinary [uses] or closure edge, while ordinary
                       [semantics.reference.reference]s in a public [design.pair] close with their
                       contract
+    workspace decision scope  a [workspace] [decision] acquires no bare [item] namespace: its
+                              ordinary [semantics.reference.reference]s resolve through member
+                              [package]s and their root-reachable [exposure]s under
+                              [public reference], never through member-[module] sight
     package names     every declared [exposure] path, public or intermediate, identifies exactly one
                       target, though one target may have several paths; every legal continuation to
                       a [item], including a [design.default interface]'s [item] under every legal

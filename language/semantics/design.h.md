@@ -90,6 +90,15 @@ Representation-neutral design structure interpreted from base structural evidenc
     independent  no [semantics.reference.reference] in an [interface] lands on a [body], an [item]
                  of one, or a [module] that implements or [uses] it; an [interface]'s own [item]s
                  state what its rules need without binding it to an implementation or user
+    item scope   ordinary unqualified [semantics.reference.reference] lookup in an [interface]
+                 ranges over that [interface]'s direct [item]s alone, included [item]s among them,
+                 an [item] of another [interface] requiring a path through that [interface] within
+                 existing [sight]; a [body]'s own [item]s remain bare throughout it, and within one
+                 [pair] the [interface] its explicit implementation relation names also supplies its
+                 direct [item]s bare, while outside a [pair] every [interface] [item] needs
+                 qualification; a public consumer [interface]'s [pair] retains that owning
+                 [interface]'s scope, its implementation relation adding none of the implemented
+                 provider [interface]'s [item]s bare
     implementable    a [module] implements only an [interface] within the [sight] it would have were
                      it to implement none, or one its parent provides; it implements a consumer
                      [interface] only where its own [module] provides that [interface], every such
