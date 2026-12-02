@@ -228,6 +228,49 @@ class MainCommandCase(CommandFixtures):
         self.assertIn("prose.bare-word", review.stdout)
         self.assertIn("errors: 0; reviews: 1", review.stdout)
 
+    def test_default_item_path_is_review_only_and_suggests_the_named_path(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "mod/mod.h.md": "## Structure\n```\n  item    default meaning\n```\n",
+                "mod/api.h.md": "A [default.item].\n",
+            },
+        )
+        default = self.run_command("check_package.py", self.current)
+        self.assertEqual(0, default.returncode, default.stdout + default.stderr)
+        self.assertNotIn("semantic.default-item-path", default.stdout)
+        self.assertIn("errors: 0; reviews: 0", default.stdout)
+        self.assertEqual("", default.stderr)
+
+        review = self.run_command("check_package.py", self.current, "--review")
+        self.assertEqual(0, review.returncode, review.stdout + review.stderr)
+        self.assertIn("review semantic.default-item-path default.item", review.stdout)
+        self.assertIn("prefer module-named collapsed path [mod.item]", review.stdout)
+        self.assertIn("errors: 0; reviews: 1", review.stdout)
+        self.assertEqual("", review.stderr)
+
+    def test_included_whitespace_default_item_path_is_review_only(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\nDefault.\n',
+                "mod/base.h.md": "## Structure\n```\n  item    included meaning\n```\n",
+                "mod/api.h.md": "A [default . item].\n",
+            },
+        )
+        default = self.run_command("check_package.py", self.current)
+        self.assertEqual(0, default.returncode, default.stdout + default.stderr)
+        self.assertNotIn("semantic.default-item-path", default.stdout)
+        self.assertIn("errors: 0; reviews: 0", default.stdout)
+        self.assertEqual("", default.stderr)
+
+        review = self.run_command("check_package.py", self.current, "--review")
+        self.assertEqual(0, review.returncode, review.stdout + review.stderr)
+        self.assertIn("review semantic.default-item-path default . item", review.stdout)
+        self.assertIn("prefer module-named collapsed path [mod.item]", review.stdout)
+        self.assertIn("errors: 0; reviews: 1", review.stdout)
+        self.assertEqual("", review.stderr)
+
     def test_baseline_suppresses_unchanged_and_never_prints_baseline_defects(self) -> None:
         files = {"mod/mod.h.md": "An [old absent].\n"}
         self.make_current(self.current, files)

@@ -656,6 +656,187 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
         )
 
 
+class DefaultPathPreferenceCase(PackageFixtures, unittest.TestCase):
+    def test_default_item_review_prefers_module_named_path_and_preserves_identity(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": "## Structure\n```\n  item    default meaning\n```\n",
+            "mod/api.h.md": "Nonpreferred [default.item]; preferred [mod.item].\n",
+        })
+        findings = self.findings(package)
+        reviews = [finding for finding in findings if finding.rule == "semantic.default-item-path"]
+        self.assertEqual(1, len(reviews), [str(finding) for finding in findings])
+        review = reviews[0]
+        self.assertEqual("review", review.severity)
+        self.assertEqual("mod/api.h.md", review.path)
+        self.assertEqual("default.item", review.subject)
+        self.assertEqual(
+            "prefer module-named collapsed path [mod.item]; both forms resolve to the same target",
+            review.detail,
+        )
+        self.assertEqual([], [finding for finding in findings if finding.severity == "error"])
+        targets = self.assert_same_site_targets(package, "mod.item", "default.item")
+        self.assertEqual({f"{PID}:item:mod:mod:item"}, targets)
+
+    def test_included_default_items_receive_one_identity_preserving_review(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\nDefault.\n',
+            "mod/base.h.md": '+++\nincludes = ["deep"]\n+++\n## Structure\n```\n  included    included meaning\n```\n',
+            "mod/deep.h.md": "## Structure\n```\n  transitive    transitive meaning\n```\n",
+            "mod/api.h.md": "Included [default.included] and [mod.included]; transitive [default.transitive] and [mod.transitive].\n",
+        })
+        findings = self.findings(package)
+        reviews = [finding for finding in findings if finding.rule == "semantic.default-item-path"]
+        self.assertEqual(2, len(reviews), [str(finding) for finding in findings])
+        self.assertEqual([], [finding for finding in findings if finding.severity == "error"])
+        for item, interface in (("included", "base"), ("transitive", "deep")):
+            with self.subTest(item=item):
+                matching = [finding for finding in reviews if finding.subject == f"default.{item}"]
+                self.assertEqual(1, len(matching), [str(finding) for finding in findings])
+                self.assertEqual("review", matching[0].severity)
+                self.assertEqual(
+                    f"prefer module-named collapsed path [mod.{item}]; both forms resolve to the same target",
+                    matching[0].detail,
+                )
+                targets = self.assert_same_site_targets(
+                    package, f"mod.{item}", f"default.{item}"
+                )
+                self.assertEqual({f"{PID}:item:mod:{interface}:{item}"}, targets)
+
+    def test_included_paired_default_item_preserves_the_complete_pair_identity(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\nDefault.\n',
+            "mod/base.h.md": '+++\nimplements = ["api"]\n+++\n## Structure\n```\n  impl [api]:\n    included    paired mapping\n```\n',
+            "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  included    provider promise\n```\n',
+            "mod/other.h.md": "Paired [default.included] and [mod.included].\n",
+        })
+        findings = self.findings(package)
+        reviews = [finding for finding in findings if finding.rule == "semantic.default-item-path"]
+        self.assertEqual(1, len(reviews), [str(finding) for finding in findings])
+        self.assertEqual([], [finding for finding in findings if finding.severity == "error"])
+        self.assertEqual("default.included", reviews[0].subject)
+        self.assertEqual("review", reviews[0].severity)
+        self.assertEqual(
+            "prefer module-named collapsed path [mod.included]; both forms resolve to the same target",
+            reviews[0].detail,
+        )
+        targets = self.assert_same_site_targets(package, "mod.included", "default.included")
+        self.assertEqual(
+            {
+                f"{PID}:item:mod:base:included",
+                f"{PID}:item:mod:api:included",
+            },
+            targets,
+        )
+
+    def test_whitespace_default_item_reference_preserves_subject_and_suggests_normalized_path(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": "## Structure\n```\n  item    default meaning\n```\n",
+            "mod/api.h.md": "Nonpreferred [default . item]; preferred [mod.item].\n",
+        })
+        findings = self.findings(package)
+        reviews = [finding for finding in findings if finding.rule == "semantic.default-item-path"]
+        self.assertEqual(1, len(reviews), [str(finding) for finding in findings])
+        self.assertEqual([], [finding for finding in findings if finding.severity == "error"])
+        self.assertEqual("default . item", reviews[0].subject)
+        self.assertEqual("review", reviews[0].severity)
+        self.assertEqual(
+            "prefer module-named collapsed path [mod.item]; both forms resolve to the same target",
+            reviews[0].detail,
+        )
+        targets = self.assert_same_site_targets(package, "mod.item", "default . item")
+        self.assertEqual({f"{PID}:item:mod:mod:item"}, targets)
+
+    def test_default_item_review_skips_ambiguous_hidden_and_different_named_paths(self) -> None:
+        cases = {
+            "ambiguous": (
+                {
+                    "mod/mod.h.md": "## Structure\n```\n  item    default meaning\n```\n",
+                    "mod/item.h.md": "Named interface.\n",
+                    "mod/api.h.md": "A [default.item] and ambiguous [mod.item].\n",
+                },
+                ("mod",),
+                f"{PID}:item:mod:mod:item",
+                "semantic.ambiguous",
+            ),
+            "hidden": (
+                {
+                    "mod/mod.h.md": "## Structure\n```\n  item    default meaning\n```\n",
+                    "mod/api.h.md": '+++\n[aliases]\nmod = "other.secret"\n+++\nA [default.item] and hidden [mod.item].\n',
+                    "other/secret.private.h.md": "## Structure\n```\n  item    private meaning\n```\n",
+                },
+                ("mod", "other"),
+                f"{PID}:item:mod:mod:item",
+                "semantic.sight",
+            ),
+            "different": (
+                {
+                    "demo.h.md": '+++\n[exposes]\nitem = "api"\n+++\nA [default.item] and different [demo.item].\n## Structure\n```\n  item    default meaning\n```\n',
+                    "api.h.md": "Named interface.\n",
+                },
+                (),
+                f"{PID}:item::demo:item",
+                "",
+            ),
+        }
+        for name, (files, modules, identity, candidate_error) in cases.items():
+            with self.subTest(name=name):
+                package = self.make(files, modules=modules, root=self.root / name)
+                findings = self.findings(package)
+                self.assertNotIn(
+                    "semantic.default-item-path",
+                    {finding.rule for finding in findings},
+                    [str(finding) for finding in findings],
+                )
+                if candidate_error:
+                    self.assertIn(
+                        "mod.item",
+                        {finding.subject for finding in findings if finding.rule == candidate_error},
+                        [str(finding) for finding in findings],
+                    )
+                _evidence, targets = self.target_sites(package)
+                self.assertEqual({identity}, targets["default.item"])
+                if name == "different":
+                    self.assertEqual({f"{PID}:interface::api"}, targets["demo.item"])
+                    self.assertNotEqual(targets["default.item"], targets["demo.item"])
+
+    def test_named_and_valid_bare_default_items_have_no_preference_review(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": "Bare [local] and named [mod.local].\n## Structure\n```\n  local    default meaning\n```\n",
+            "mod/mod.decisions.md": "**D-1. Bare decision item**\n*Because* [local] is already bare.\n",
+        })
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        evidence, targets = self.target_sites(package)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertEqual({f"{PID}:item:mod:mod:local"}, targets["local"])
+        self.assertEqual(targets["local"], targets["mod.local"])
+
+    def test_workspace_default_spelling_has_no_module_default_context(self) -> None:
+        self.write(
+            "workspace.quoll.toml",
+            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+        )
+        self.write(
+            "workspace.decisions.md",
+            "**W-1. Member named default**\n*Because* [default.open] follows the member's public exposure.\n",
+        )
+        self.make(
+            {
+                "default.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  open    public\n```\n',
+            },
+            modules=(),
+            root=self.root / "member",
+            pid="pkg:quoll/example.com/default",
+        )
+        package = load_package(self.root)
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        evidence, targets = self.target_sites(package)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertEqual(
+            {"pkg:quoll/example.com/default:item::default:open"},
+            targets["default.open"],
+        )
+
+
 class ExposureCase(PackageFixtures, unittest.TestCase):
     def natural_package(self, *, name: str = "demo", root: Path | None = None) -> Package:
         return self.make(
