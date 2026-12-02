@@ -50,6 +50,9 @@ The meaning and authority of recorded choices interpreted from [profile_full.int
                          [semantics.reference.reference] in a [interface] lands on a [decision], so
                          a public contract cannot depend on the history explaining it or form a
                          mutual reliance with it
+    decision scope       a [module]'s [decision] may name [item]s of its
+                         [semantics.design.default interface] bare, while an [item] of every named
+                         [interface] requires qualification
     decision separation  each [profile_base.foundation.package] retains authority over its own
                          [decision] collection and stable IDs, including where another
                          [profile_base.foundation.package] is derived from it; derivation alone

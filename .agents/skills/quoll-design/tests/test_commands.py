@@ -190,6 +190,21 @@ class MainCommandCase(CommandFixtures):
         self.assertEqual(2, usage.returncode)
         self.assertIn("usage:", usage.stderr)
 
+    def test_interface_scoped_bare_item_is_a_command_diagnostic(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "mod/mod.h.md": "## Structure\n```\n  local    [named_item] [api.named_item]\n```\n",
+                "mod/api.h.md": "## Structure\n```\n  named_item    named\n```\n",
+            },
+        )
+        result = self.run_command("check_package.py", self.current)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("semantic.resolved named_item", result.stdout)
+        self.assertNotIn("semantic.resolved api.named_item", result.stdout)
+        self.assertIn("errors: 1; reviews: 0", result.stdout)
+        self.assertEqual("", result.stderr)
+
     def test_default_hides_reviews_and_review_prints_them_without_failing(self) -> None:
         self.make_current(
             self.current,
@@ -426,6 +441,43 @@ class MainCommandCase(CommandFixtures):
         workspace = self.run_command("check_package.py", "--workspace", self.current)
         self.assertEqual(1, workspace.returncode)
         self.assertIn("semantic.resolved", workspace.stdout)
+
+    def test_bare_command_uses_pair_scope_and_qualified_corrections(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "mod/mod.h.md": "A named_item in prose.\n",
+                "mod/api.h.md": "## Structure\n```\n  named_item    named\n```\n",
+                "mod/one.h.md": "## Structure\n```\n  pair one      pair\n  shared thing  shared\n```\n",
+                "mod/mod.body.md": """\
+                    +++
+                    implements = ["one"]
+                    +++
+                    ## Flow
+                    ```
+                      impl [one]:
+                        pair one    mentions shared thing and [shared thing]
+                    ```
+                    """,
+            },
+        )
+        default = self.run_command("check_bare.py", self.current)
+        self.assertEqual(1, default.returncode, default.stdout + default.stderr)
+        self.assertIn("prose.bare-compound shared thing", default.stdout)
+        self.assertIn("write [shared thing] when this use names the item; occurrence count 1", default.stdout)
+        self.assertNotIn("prose.bare-word", default.stdout)
+        self.assertNotIn("semantic.resolved", default.stdout)
+        self.assertEqual("", default.stderr)
+
+        review = self.run_command("check_bare.py", self.current, "--review")
+        self.assertEqual(1, review.returncode, review.stdout + review.stderr)
+        self.assertIn("prose.bare-compound shared thing", review.stdout)
+        self.assertIn("write [shared thing] when this use names the item; occurrence count 1", review.stdout)
+        self.assertIn("prose.bare-word named_item", review.stdout)
+        self.assertIn("write [api.named_item] if this use names the item; occurrence count 1", review.stdout)
+        self.assertNotIn("write [named_item]", review.stdout)
+        self.assertNotIn("semantic.resolved", review.stdout)
+        self.assertEqual("", review.stderr)
 
     def test_bare_command_filters_all_other_families(self) -> None:
         self.make_current(

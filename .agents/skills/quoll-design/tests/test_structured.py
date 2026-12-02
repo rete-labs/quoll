@@ -1345,7 +1345,7 @@ class CrossPackageGraphCase(PackageFixtures, unittest.TestCase):
         terminal_root = terminal_package.module_map[""]
         terminal_checker = _SemanticChecker(terminal_package, ())
         self.assertEqual([], [str(finding) for finding in terminal_checker.run()])
-        terminal_resolution = terminal_checker.resolver_for(terminal_root.header, terminal_root).resolve("terminal")
+        terminal_resolution = terminal_checker.resolver_for(terminal_root.header, terminal_root).resolve("default.terminal")
         self.assertEqual("ok", terminal_resolution.status)
         self.assertEqual("terminal", terminal_resolution.targets[0].name)
         self.assertEqual(terminal_identity, f"{terminal_package.id}:source:{terminal_resolution.targets[0].source.path}")

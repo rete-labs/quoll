@@ -241,17 +241,28 @@ The canonical Quoll realization: where each thing of a canonical [package] or [w
              and dependency forms remain, ambiguity fails rather than module-first or facade
              precedence selecting, and [canonical sight] authorizes rather than selects; its reading
              context is the [module] it is said of, whose [body] or [decision] holds it, or which
-             provides its [interface], or the [workspace] whose [workspace decision] holds it: an
-             unambiguous name alone names an [item] of the current [interface] or another the
-             [module] provides; from a [module]'s [body] or [decision]s, an [item] of its [body],
-             both halves where [profile_full.design.pair evidence] carries one
-             [profile_full.design.pair target identity]; an [interface] the [module] provides, its
-             [default interface] as `default` alone rather than its borne name; another of the
-             [module]'s [decision]s by ID; or else a [module], root-provided [interface] or
+             provides its [interface], or the [workspace] whose [workspace decision] holds it:
+             ordinary unqualified [item] lookup in an [interface] ranges over that [interface]'s
+             direct [item]s alone, included [item]s among them, an [item] of another [interface]
+             requiring a path through that [interface]; a [body]'s own [item]s remain bare
+             throughout it, both halves where [profile_full.design.pair evidence] carries one
+             [profile_full.design.pair target identity]; within the [item] carrying that evidence,
+             the [interface] named by its explicit `impl` relation also supplies its direct [item]s
+             bare, while outside such an [item] every [interface] [item] needs qualification; a
+             public consumer [interface]'s paired [item] retains that owning [interface]'s scope,
+             its `impl` relation adding none of the implemented provider [interface]'s [item]s bare;
+             a [module]'s [decision] may name [item]s of its [default interface] bare, while an
+             [item] of every named [interface] requires qualification; an unqualified name otherwise
+             names an [interface] the [module] provides, its [default interface] as `default` alone
+             rather than its borne name, another of the [module]'s [decision]s by ID, or else a
+             [module], root-provided [interface] or
              [profile_base.integration.packages.dependency mapping] by local name; after a [module],
              a name designates an [interface] it provides, its default as `default`, or an [item] of
-             that default directly, with no continuation after [module] plus `default`; after an
-             [interface], a name designates one of its [item]s or the realization half of
+             that default directly, with no continuation after [module] plus `default`;
+             `default.item`, module/exposure-collapsed `module.item` and existing public collapsed
+             forms remain explicit paths, no `module.default.item` path is introduced, and
+             direct-versus-collapsed or other ambiguity fails rather than precedence selecting;
+             after an [interface], a name designates one of its [item]s or the realization half of
              [profile_full.design.pair evidence]; an explicit or derived [alias] first segment
              supplies its target, with no later segment after a dependency, member [package],
              [module], [interface] or [item] [alias] except root-reachable [canonical exposure]s
@@ -259,13 +270,13 @@ The canonical Quoll realization: where each thing of a canonical [package] or [w
              [module], one item after an [interface] and none after an [item]; every target and
              continuation is already visible in the declaring file, and an [alias] value or use
              prefix resolves by these same rules, another [alias], [edition alias] or unambiguous
-             name supplying its first segment; in [layout.workspace decisions], a leading
-             unversioned member [package id], full stops included, or unambiguous member leaf names
-             that member, later segments following only root-reachable [canonical exposure]s;
-             elsewhere a public path begins with the current [package]'s name or an unambiguous
-             dependency's default leaf, following only root-reachable [canonical exposure]s and
-             continuing through the exposed [interface] to its [item]s, an exposed
-             [default interface]'s [item]s available under every legal path; no public path
+             name supplying its first segment; in [layout.workspace decisions], with no bare [item]
+             namespace, a leading unversioned member [package id], full stops included, or
+             unambiguous member leaf names that member, later segments following only root-reachable
+             [canonical exposure]s; elsewhere a public path begins with the current [package]'s name
+             or an unambiguous dependency's default leaf, following only root-reachable
+             [canonical exposure]s and continuing through the exposed [interface] to its [item]s, an
+             exposed [default interface]'s [item]s available under every legal path; no public path
              traverses private [profile_base.foundation.unit] structure identified by
              [profile_base.integration.structure.unit identity]
 
@@ -555,12 +566,14 @@ The canonical Quoll realization: where each thing of a canonical [package] or [w
                         unpaired, and no [body] [item] outside a [pair] bears the name of an [item]
                         of an [interface] its [module] implements
     canonical resolved  every [reference] resolves by its one stated rule for internal and external
-                        readers, [canonical sight] authorizing rather than selecting; every ordinary
-                        public-contract or supplied-declaration [reference] resolves from its public
-                        collection without private author context or a same-unit-private or
-                        declaration-only exception; an included [edition alias] resolves under the
-                        named edition with no closure edge, including in a [workspace decision];
-                        colliding or ambiguous names require an explicit [alias]
+                        readers, [canonical sight] authorizing rather than selecting and bare [item]
+                        scopes restricting designation alone, never the target of a qualified path;
+                        every ordinary public-contract or supplied-declaration [reference] resolves
+                        from its public collection without private author context or a
+                        same-unit-private or declaration-only exception; an included [edition alias]
+                        resolves under the named edition with no closure edge, including in a
+                        [workspace decision]; colliding or ambiguous names require an explicit
+                        [alias]
     canonical names     no two private [interface]s provided by ancestors of one [module] share a
                         name under [canonical sight]; a named [interface] and sibling [module] share
                         no name, no two [module]s of one tree share a name, and no [item] name is
