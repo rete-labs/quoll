@@ -1681,144 +1681,175 @@ class FormatterCase(CommandFixtures):
         super().setUp()
         self.make_current(self.current, modules=())
 
-    def test_rewraps_underfilled_statements_and_is_idempotent(self) -> None:
+    def test_preserves_compliant_underfilled_statements_and_is_idempotent(self) -> None:
         original = (
             "Lead and [outside.reference] stay here.\n"
             "## Structure\n"
             "```\n"
-            "  alpha    one two\n"
-            "           three [four.five]\n"
-            "  beta     already aligned\n"
-            "```\n"
-            "After the view.\n"
-        )
-        expected = (
-            "Lead and [outside.reference] stay here.\n"
-            "## Structure\n"
-            "```\n"
-            "  alpha    one two three [four.five]\n"
-            "  beta     already aligned\n"
+            "  alpha  one two\n"
+            "         three [four.five]\n"
+            "  beta   already aligned\n"
             "```\n"
             "After the view.\n"
         )
         self.write(self.current, "mod.h.md", original)
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
-        self.assertIn("formatted: 1", first.stdout)
-        self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        self.assertEqual("formatted: 0\n", first.stdout)
+        self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
         second = self.run_command("fmt.py", self.current)
         self.assertEqual(0, second.returncode, second.stdout + second.stderr)
-        self.assertIn("formatted: 0", second.stdout)
-        self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
-    def test_wraps_to_one_hundred_and_preserves_maximum_width_lines(self) -> None:
-        prefix = "  alpha    "
-        first = prefix + "x" * 40
-        continuation = " " * len(prefix) + "y" * (100 - len(first) - 1)
-        maximum = "  beta     " + "z" * (100 - len("  beta     "))
+    def test_wraps_overflow_to_one_hundred_and_preserves_maximum_width_lines(self) -> None:
+        prefix = "  alpha  "
         original = (
             "## Structure\n```\n"
-            + first + "\n" + continuation + "\n"
-            + maximum + "\n"
+            + prefix + "x" * 60 + " " + "y" * 60 + "\n"
+            + "  beta   " + "z" * (100 - len("  beta   ")) + "\n"
             + "```\n"
         )
         expected = (
             "## Structure\n```\n"
-            + first + " " + continuation.strip() + "\n"
-            + maximum + "\n"
+            + prefix + "x" * 60 + "\n"
+            + " " * len(prefix) + "y" * 60 + "\n"
+            + "  beta   " + "z" * (100 - len("  beta   ")) + "\n"
             + "```\n"
         )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", before.stdout)
         result = self.run_command("fmt.py", self.current)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
         self.assertTrue(all(len(line) <= 100 for line in expected.splitlines()))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
     def test_preserves_code_spans_repeated_spaces_and_unbreakable_words(self) -> None:
-        prefix = "  item    "
+        prefix = "  item  "
         original = (
             "## Structure\n```\n"
             + prefix + "before `code span`  after\n"
             + " " * len(prefix) + "[reference.name]\n"
-            + "  long    " + "x" * 110 + "\n"
-            + "```\n"
-        )
-        expected = (
-            "## Structure\n```\n"
-            + prefix + "before `code span`  after [reference.name]\n"
-            + "  long    " + "x" * 110 + "\n"
+            + "  long\n    " + "x" * 110 + "\n"
             + "```\n"
         )
         self.write(self.current, "mod.h.md", original)
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         result = self.run_command("fmt.py", self.current)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        self.assertEqual("formatted: 0\n", result.stdout)
+        self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
     def test_code_span_close_requires_an_exact_backtick_run(self) -> None:
-        prefix = "  item    "
+        original_prefix = "  item    "
+        expected_prefix = "  item  "
         span = "`before `` inside longer code`"
         original = (
             "## Structure\n```\n"
-            + prefix + "x" * 70 + "\n"
-            + " " * len(prefix) + span + " tail\n"
+            + original_prefix + "x" * 70 + "\n"
+            + " " * len(original_prefix) + span + " tail\n"
             + "```\n"
         )
         expected = (
             "## Structure\n```\n"
-            + prefix + "x" * 70 + "\n"
-            + " " * len(prefix) + span + " tail\n"
+            + expected_prefix + "x" * 70 + "\n"
+            + " " * len(expected_prefix) + span + " tail\n"
             + "```\n"
         )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:3: statement starts at column 10; expected 8\n"
+            "mod.h.md:4: continuation starts at column 10; expected 8\n"
+            "problems: 2\n",
+            before.stdout,
+        )
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         second = self.run_command("fmt.py", self.current)
-        self.assertIn("formatted: 0", second.stdout)
+        self.assertEqual("formatted: 0\n", second.stdout)
 
     def test_inline_link_destination_remains_atomic(self) -> None:
-        prefix = "  item    "
+        original_prefix = "  item    "
+        expected_prefix = "  item  "
         link = "[link](<foo) bar>)"
         original = (
             "## Structure\n```\n"
-            + prefix + "x" * 75 + "\n"
-            + " " * len(prefix) + link + " tail\n"
+            + original_prefix + "x" * 75 + "\n"
+            + " " * len(original_prefix) + link + " tail\n"
             + "```\n"
         )
         expected = (
             "## Structure\n```\n"
-            + prefix + "x" * 75 + "\n"
-            + " " * len(prefix) + link + " tail\n"
+            + expected_prefix + "x" * 75 + "\n"
+            + " " * len(expected_prefix) + link + " tail\n"
             + "```\n"
         )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:3: statement starts at column 10; expected 8\n"
+            "mod.h.md:4: continuation starts at column 10; expected 8\n"
+            "problems: 2\n",
+            before.stdout,
+        )
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         second = self.run_command("fmt.py", self.current)
-        self.assertIn("formatted: 0", second.stdout)
+        self.assertEqual("formatted: 0\n", second.stdout)
 
     def test_never_splits_a_multiword_reference(self) -> None:
-        prefix = "  item    "
+        original_prefix = "  item    "
+        expected_prefix = "  item  "
         original = (
             "## Structure\n```\n"
-            + prefix + "x" * 70 + "\n"
-            + " " * len(prefix) + "[multiword reference] after\n"
+            + original_prefix + "x" * 70 + "\n"
+            + " " * len(original_prefix) + "[multiword reference] after\n"
             + "```\n"
         )
         expected = (
             "## Structure\n```\n"
-            + prefix + "x" * 70 + "\n"
-            + " " * len(prefix) + "[multiword reference] after\n"
+            + expected_prefix + "x" * 70 + " [multiword reference]\n"
+            + " " * len(expected_prefix) + "after\n"
             + "```\n"
         )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:3: statement starts at column 10; expected 8\n"
+            "mod.h.md:4: continuation starts at column 10; expected 8\n"
+            "problems: 2\n",
+            before.stdout,
+        )
         result = self.run_command("fmt.py", self.current)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
-    def test_formats_statements_that_start_on_continuation_lines(self) -> None:
+    def test_normalizes_fitting_name_alone_statements_inline_and_wraps(self) -> None:
         original = (
             "## Structure\n```\n"
             "  alpha\n"
@@ -1830,21 +1861,29 @@ class FormatterCase(CommandFixtures):
         )
         expected = (
             "## Structure\n```\n"
-            "  alpha\n"
-            "      one two three\n"
-            "  beta\n"
-            "      " + "word " * 18 + "word\n"
-            "      " + "word " * 5 + "end\n"
+            "  alpha  one two three\n"
+            "  beta   " + "word " * 17 + "word\n"
+            "         " + "word " * 5 + "word end\n"
             "```\n"
         )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:4: statement starts name-alone at column 6; expected inline at line 3 column 9\n"
+            "mod.h.md:5: continuation starts at column 6; expected 9\n"
+            "mod.h.md:7: statement starts name-alone at column 6; expected inline at line 6 column 9\n"
+            "problems: 3\n",
+            before.stdout,
+        )
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         actual = (self.current / "mod.h.md").read_text(encoding="utf-8")
         self.assertEqual(expected, actual)
         self.assertTrue(all(len(line) <= 100 for line in actual.splitlines()))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         second = self.run_command("fmt.py", self.current)
-        self.assertIn("formatted: 0", second.stdout)
+        self.assertEqual("formatted: 0\n", second.stdout)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
     def test_changes_no_content_outside_the_grammar_defined_views(self) -> None:
@@ -1852,11 +1891,13 @@ class FormatterCase(CommandFixtures):
             "+++\r\nincludes = []\r\n+++\r\n"
             "Lead prose\r\n"
             "## Notes\r\n```\r\n  literal    do not join\r\n               these lines\r\n```\r\n"
-            "## Structure\r\n~~~quoll\r\n  item    keep this\r\n~~~\r\n"
+            "## Structure\r\n~~~quoll\r\n  item  keep this\r\n~~~\r\n"
             "## Structure\r\n```\r\n  duplicate    not a view\r\n```\r\n"
             "Trailing prose without a final newline"
         )
         self.write(self.current, "mod.h.md", original)
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         non_sources = ("mod.decisions.md", "README.md", ".hidden/mod.h.md", ".hidden.h.md")
         for relative in non_sources:
             self.write(
@@ -1868,6 +1909,8 @@ class FormatterCase(CommandFixtures):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("formatted: 0", result.stdout)
         self.assertEqual(original, (self.current / "mod.h.md").read_bytes().decode("utf-8"))
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual("formatted: 0\n", second.stdout)
         for relative in non_sources:
             self.assertEqual(
                 "## Structure\n```\n  alpha    one two\n           three\n```\n",
@@ -1890,13 +1933,22 @@ class FormatterCase(CommandFixtures):
             "           three\n"
             "```\n"
         )
-        expected = original.replace("  beta     one two\n           three", "  beta     one two three")
+        expected = original.replace("  beta     one two\n           three", "  beta  one two three")
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:11: statement starts at column 11; expected 8\n"
+            "mod.h.md:12: continuation starts at column 11; expected 8\n"
+            "problems: 2\n",
+            before.stdout,
+        )
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
         second = self.run_command("fmt.py", self.current)
-        self.assertIn("formatted: 0", second.stdout)
+        self.assertEqual("formatted: 0\n", second.stdout)
 
     def test_only_plain_atx_named_headings_open_views(self) -> None:
         invalid = (
@@ -1917,16 +1969,27 @@ class FormatterCase(CommandFixtures):
                     "```\n"
                 )
                 expected = (
-                    original.replace("  alpha    one two\n           three", "  alpha    one two three")
+                    original.replace("  alpha    one two\n           three", "  alpha  one two three")
                     if heading == "## Structure"
                     else original
                 )
                 self.write(self.current, "mod.h.md", original)
+                before = self.run_command("check_blocks.py", self.current)
+                expected_before = (
+                    "mod.h.md:3: statement starts at column 11; expected 9\n"
+                    "mod.h.md:4: continuation starts at column 11; expected 9\n"
+                    "problems: 2\n"
+                    if heading == "## Structure"
+                    else "problems: 0\n"
+                )
+                self.assertEqual(expected_before, before.stdout)
                 first = self.run_command("fmt.py", self.current)
                 self.assertEqual(0, first.returncode, first.stdout + first.stderr)
                 self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+                checked = self.run_command("check_blocks.py", self.current)
+                self.assertEqual("problems: 0\n", checked.stdout)
                 second = self.run_command("fmt.py", self.current)
-                self.assertIn("formatted: 0", second.stdout)
+                self.assertEqual("formatted: 0\n", second.stdout)
 
     def test_only_plain_atx_h1_and_h2_close_views(self) -> None:
         closing = ("# Outside", "## Outside")
@@ -1948,16 +2011,28 @@ class FormatterCase(CommandFixtures):
                     + "\n```\n  alpha    one two\n           three\n```\n"
                 )
                 expected = (
-                    original.replace("  alpha    one two\n           three", "  alpha    one two three")
+                    original.replace("  alpha    one two\n           three", "  alpha  one two three")
                     if heading in nonclosing
                     else original
                 )
                 self.write(self.current, "mod.h.md", original)
+                before = self.run_command("check_blocks.py", self.current)
+                statement_line = 4 + heading.count("\n")
+                expected_before = (
+                    f"mod.h.md:{statement_line}: statement starts at column 11; expected 9\n"
+                    f"mod.h.md:{statement_line + 1}: continuation starts at column 11; expected 9\n"
+                    "problems: 2\n"
+                    if heading in nonclosing
+                    else "problems: 0\n"
+                )
+                self.assertEqual(expected_before, before.stdout)
                 first = self.run_command("fmt.py", self.current)
                 self.assertEqual(0, first.returncode, first.stdout + first.stderr)
                 self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+                checked = self.run_command("check_blocks.py", self.current)
+                self.assertEqual("problems: 0\n", checked.stdout)
                 second = self.run_command("fmt.py", self.current)
-                self.assertIn("formatted: 0", second.stdout)
+                self.assertEqual("formatted: 0\n", second.stdout)
 
     def test_four_space_fence_like_line_does_not_open_or_hide_content(self) -> None:
         original = (
@@ -1996,11 +2071,27 @@ class FormatterCase(CommandFixtures):
             "  beta     already aligned\n"
             "```\n"
         )
+        expected = (
+            "A synthetic view with an [outside.reference].\n"
+            "## Structure\n"
+            "```\n"
+            "  alpha  one two three [four.five]\n"
+            "  beta   already aligned\n"
+            "```\n"
+        )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:4: statement starts at column 11; expected 9\n"
+            "mod.h.md:5: continuation starts at column 11; expected 9\n"
+            "mod.h.md:6: statement starts at column 11; expected 9\n"
+            "problems: 3\n",
+            before.stdout,
+        )
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         formatted = (self.current / "mod.h.md").read_text(encoding="utf-8")
-        self.assertNotEqual(original, formatted)
+        self.assertEqual(expected, formatted)
 
         checked = self.run_command("check_blocks.py", self.current)
         self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
@@ -2037,9 +2128,9 @@ class FormatterCase(CommandFixtures):
 
     def test_public_header_malformed_impl_groups_are_diagnosed(self) -> None:
         cases = (
-            ("## Structure\n```\n  impl [one]:\n  impl [two]:\n    run    mapping\n```\n", "two openers of one kind"),
-            ("## Structure\n```\n  ensures:\n  impl [one]:\n    run    mapping\n```\n", "an impl line under another opener"),
-            ("## Rules\n```\n  impl [one]:\n    run    mapping\n```\n", "a rule whose group has no direction"),
+            ("## Structure\n```\n  impl [one]:\n  impl [two]:\n    run  mapping\n```\n", "two openers of one kind"),
+            ("## Structure\n```\n  ensures:\n  impl [one]:\n    run  mapping\n```\n", "an impl line under another opener"),
+            ("## Rules\n```\n  impl [one]:\n    run  mapping\n```\n", "a rule whose group has no direction"),
             ("## Structure\n```\n  impl [one]:\n    broken statement\n```\n", "no two spaces after the name"),
         )
         for text, diagnostic in cases:
@@ -2063,20 +2154,338 @@ class FormatterCase(CommandFixtures):
             "             continued\n"
             "```\n"
         )
-        expected = original.replace("first mapping\n             continued", "first mapping continued").replace("second mapping\n             continued", "second mapping continued")
+        expected = (
+            original.replace("  local    meaning", "  local  meaning")
+            .replace("    run    first mapping\n             continued", "    run  first mapping continued")
+            .replace("    run    second mapping\n             continued", "    run  second mapping continued")
+        )
         self.write(self.current, "mod.h.md", original)
+        before = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:7: statement starts at column 11; expected 9\n"
+            "mod.h.md:9: statement starts at column 11; expected 9\n"
+            "mod.h.md:10: continuation starts at column 13; expected 9\n"
+            "mod.h.md:12: statement starts at column 11; expected 9\n"
+            "mod.h.md:13: continuation starts at column 13; expected 9\n"
+            "problems: 5\n",
+            before.stdout,
+        )
         first = self.run_command("fmt.py", self.current)
         self.assertEqual(0, first.returncode, first.stdout + first.stderr)
         self.assertEqual(expected, (self.current / "mod.h.md").read_text(encoding="utf-8"))
         second = self.run_command("fmt.py", self.current)
-        self.assertIn("formatted: 0", second.stdout)
+        self.assertEqual("formatted: 0\n", second.stdout)
         blocks = self.run_command("check_blocks.py", self.current)
-        self.assertIn("problems: 0", blocks.stdout)
+        self.assertEqual("problems: 0\n", blocks.stdout)
 
-        self.write(self.current, "mod.private.h.md", "## Structure\n```\n  impl [one]:\n    run    invalid\n```\n")
+        self.write(self.current, "mod.private.h.md", "## Structure\n```\n  impl [one]:\n    run  invalid\n```\n")
         private = self.run_command("check_blocks.py", self.current)
         self.assertIn("an impl line outside a body or public header", private.stdout)
         self.assertIn("problems: 1", private.stdout)
+
+
+class AlignmentFormatterCase(CommandFixtures):
+    def setUp(self) -> None:
+        super().setUp()
+        self.make_current(self.current, {"demo.h.md": "Root.\n"}, modules=())
+
+    def assert_layout(self, original: str, expected: str, before: str) -> None:
+        self.write(self.current, "demo.h.md", original)
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        self.assertEqual(before, checked.stdout)
+        self.assertEqual("", checked.stderr)
+
+        first = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        self.assertEqual(
+            "demo.h.md\nformatted: 1\n" if original != expected else "formatted: 0\n",
+            first.stdout,
+        )
+        self.assertEqual(expected, self.path.read_bytes().decode("utf-8"))
+
+        aligned = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(0, aligned.returncode, aligned.stdout + aligned.stderr)
+        self.assertEqual("problems: 0\n", aligned.stdout)
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, second.returncode, second.stdout + second.stderr)
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(expected, self.path.read_bytes().decode("utf-8"))
+
+    @property
+    def path(self) -> Path:
+        return self.current / "demo.h.md"
+
+    def test_mixed_classes_padding_and_source_order(self) -> None:
+        original = (
+            "## Structure\n```\n"
+            "  ninechars    two\n"
+            "  foo    one\n"
+            "  thirteenchars    three\n"
+            "```\n"
+        )
+        expected = (
+            "## Structure\n```\n"
+            "  ninechars      two\n"
+            "  foo  one\n"
+            "  thirteenchars  three\n"
+            "```\n"
+        )
+        before = (
+            "demo.h.md:3: statement starts at column 15; expected 17\n"
+            "demo.h.md:4: statement starts at column 9; expected 7\n"
+            "demo.h.md:5: statement starts at column 19; expected 17\n"
+            "problems: 3\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_spread_six_blank_lines_and_ungrouped_group_scopes(self) -> None:
+        original = (
+            "## Structure\n```\n"
+            "  foo  one\n\n"
+            "  ninechars  two\n"
+            "  open:\n"
+            "    foo  independent\n"
+            "```\n"
+        )
+        expected = original.replace("  foo  one", "  foo        one")
+        before = (
+            "demo.h.md:3: statement starts at column 7; expected 13\n"
+            "problems: 1\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_adjacent_direction_groups_select_independently(self) -> None:
+        original = (
+            "## Rules\n```\n"
+            "  open:\n"
+            "    foo  one\n"
+            "    ninechars  two\n"
+            "  ensures:\n"
+            "    foo  independent\n"
+            "```\n"
+        )
+        expected = original.replace("    foo  one", "    foo        one")
+        before = (
+            "demo.h.md:4: statement starts at column 9; expected 15\n"
+            "problems: 1\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_sequential_impl_stacks_select_independently(self) -> None:
+        original = (
+            "## Structure\n```\n"
+            "  impl [one]:\n"
+            "    foo  one\n"
+            "    ninechars  two\n"
+            "  impl [two]:\n"
+            "  ensures:\n"
+            "    foo  independent\n"
+            "```\n"
+        )
+        expected = original.replace("    foo  one", "    foo        one")
+        before = (
+            "demo.h.md:4: statement starts at column 9; expected 15\n"
+            "problems: 1\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_name_alone_normalizes_inline_when_its_class_fits(self) -> None:
+        original = (
+            "## Structure\n```\n"
+            "  alpha\n"
+            "         one two\n"
+            "         three\n"
+            "```\n"
+        )
+        expected = "## Structure\n```\n  alpha  one two three\n```\n"
+        before = (
+            "demo.h.md:4: statement starts name-alone at column 9; expected inline at line 3 column 9\n"
+            "problems: 1\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_empty_trailing_separator_is_name_alone_and_normalizes_inline(self) -> None:
+        original = (
+            "Root.\n## Structure\n```\n"
+            "  alpha  \n"
+            "         one two\n"
+            "```\n"
+        )
+        expected = "Root.\n## Structure\n```\n  alpha  one two\n```\n"
+        before = (
+            "demo.h.md:5: statement starts name-alone at column 9; expected inline at line 4 column 9\n"
+            "problems: 1\n"
+        )
+        self.write(self.current, "demo.h.md", original)
+        parsed_before = [
+            (item.name, item.statements)
+            for item in load_package(self.current).module_map[""].header.items
+        ]
+        self.assertEqual([("alpha", "one two")], parsed_before)
+        self.assert_layout(original, expected, before)
+        parsed_after = [
+            (item.name, item.statements)
+            for item in load_package(self.current).module_map[""].header.items
+        ]
+        self.assertEqual(parsed_before, parsed_after)
+
+    def test_item_final_label_survives_forced_alignment_and_rewrap(self) -> None:
+        original = (
+            "Root.\n## Structure\n```\n"
+            "  alpha    one two\n"
+            "           three #focus\n"
+            "  beta   already aligned\n"
+            "```\n"
+        )
+        expected = (
+            "Root.\n## Structure\n```\n"
+            "  alpha  one two three #focus\n"
+            "  beta   already aligned\n"
+            "```\n"
+        )
+        before = (
+            "demo.h.md:4: statement starts at column 11; expected 9\n"
+            "demo.h.md:5: continuation starts at column 11; expected 9\n"
+            "problems: 2\n"
+        )
+
+        def associations() -> list[tuple[str, str | None]]:
+            items = load_package(self.current).module_map[""].header.items
+            return [
+                (
+                    item.name,
+                    match.group(1)
+                    if (match := re.search(r"(?:^| )#([^\s]+)$", item.statements))
+                    else None,
+                )
+                for item in items
+            ]
+
+        self.write(self.current, "demo.h.md", original)
+        self.assertEqual([("alpha", "focus"), ("beta", None)], associations())
+        self.assert_layout(original, expected, before)
+        self.assertEqual([("alpha", "focus"), ("beta", None)], associations())
+        self.assertTrue(expected.splitlines()[3].endswith("three #focus"))
+
+    def test_extreme_name_uses_smallest_fitting_class_and_continuations(self) -> None:
+        name = "n" * 26
+        chunk = "x" * 90
+        original = (
+            "## Structure\n```\n"
+            "  foo  short\n"
+            f"  {name}  {chunk}\n"
+            + " " * 30 + "tail\n"
+            + "```\n"
+        )
+        expected = (
+            "## Structure\n```\n"
+            "  foo  short\n"
+            f"  {name}\n"
+            + " " * 7 + chunk + "\n"
+            + " " * 7 + "tail\n"
+            + "```\n"
+        )
+        before = (
+            f"demo.h.md:4: statement starts inline at column 30; expected name-alone at line 5 column 7\n"
+            "demo.h.md:5: continuation starts at column 30; expected 7\n"
+            "problems: 2\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_extreme_name_uses_indent_plus_two_when_no_class_fits(self) -> None:
+        name = "n" * 20
+        chunk = "x" * 100
+        original = (
+            "## Structure\n```\n"
+            f"  {name}  {chunk}\n"
+            + " " * 24 + "tail\n"
+            + "```\n"
+        )
+        expected = (
+            "## Structure\n```\n"
+            f"  {name}\n"
+            + "    " + chunk + "\n"
+            + "    tail\n"
+            + "```\n"
+        )
+        before = (
+            "demo.h.md:3: statement starts inline at column 24; expected name-alone at line 4 column 4\n"
+            "demo.h.md:4: continuation starts at column 24; expected 4\n"
+            "problems: 2\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_alignment_slips_keep_parsed_items_and_format_away_exactly(self) -> None:
+        original = (
+            "Root.\n## Structure\n```\n"
+            "  alpha    one two\n"
+            "           three [four.five]\n"
+            "  beta   already aligned\n"
+            "```\n"
+        )
+        expected = (
+            "Root.\n## Structure\n```\n"
+            "  alpha  one two three [four.five]\n"
+            "  beta   already aligned\n"
+            "```\n"
+        )
+        before = (
+            "demo.h.md:4: statement starts at column 11; expected 9\n"
+            "demo.h.md:5: continuation starts at column 11; expected 9\n"
+            "problems: 2\n"
+        )
+        self.write(self.current, "demo.h.md", original)
+        parsed_before = [
+            (item.name, item.statements, item.direction, item.impl)
+            for item in load_package(self.current).module_map[""].header.items
+        ]
+        self.assertEqual(
+            [("alpha", "one two three [four.five]", None, None), ("beta", "already aligned", None, None)],
+            parsed_before,
+        )
+        self.assert_layout(original, expected, before)
+        parsed_after = [
+            (item.name, item.statements, item.direction, item.impl)
+            for item in load_package(self.current).module_map[""].header.items
+        ]
+        self.assertEqual(parsed_before, parsed_after)
+
+    def test_crlf_and_non_view_text_survive_required_rewrapping(self) -> None:
+        original = (
+            "Lead and [outside.reference].\r\n"
+            "## Notes\r\n```\r\n  literal    untouched\r\n```\r\n"
+            "## Structure\r\n```\r\n"
+            "  alpha    one two\r\n"
+            "           three\r\n"
+            "```\r\n"
+            "Trailing prose without a final newline"
+        )
+        expected = (
+            "Lead and [outside.reference].\r\n"
+            "## Notes\r\n```\r\n  literal    untouched\r\n```\r\n"
+            "## Structure\r\n```\r\n"
+            "  alpha  one two three\r\n"
+            "```\r\n"
+            "Trailing prose without a final newline"
+        )
+        before = (
+            "demo.h.md:8: statement starts at column 11; expected 9\n"
+            "demo.h.md:9: continuation starts at column 11; expected 9\n"
+            "problems: 2\n"
+        )
+        self.assert_layout(original, expected, before)
+
+    def test_empty_views_blank_lines_and_tab_leading_text_are_preserved(self) -> None:
+        original = (
+            "## Flow\n```\n\n```\n"
+            "## Structure\n```\n"
+            "  item  before `code span`  after\n\n"
+            "        [reference.name]\n"
+            "  \tnot    a construct\n"
+            "```\n"
+        )
+        self.assert_layout(original, original, "problems: 0\n")
 
 
 if __name__ == "__main__":

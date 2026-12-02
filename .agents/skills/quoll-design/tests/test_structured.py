@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import unittest
 TEST_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TEST_DIR.parent / "scripts"))
 
+from alignment import select_classes  # noqa: E402
 from quollcheck import (  # noqa: E402
     Decision,
     FileRecord,
@@ -39,6 +41,104 @@ PID = "pkg:quoll/example.com/demo"
 VALID_HASH = "1220" + "0" * 64
 VALID_COMMIT = "a" * 40
 VALID_DEV = f"{PID}@v0.0.0-20240102030405-abcdef123456"
+
+
+class AlignmentSelectionCase(unittest.TestCase):
+    def partition_oracle(self, values: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """Enumerate every feasible partition independently of the implementation."""
+        starts = sorted(values)
+        count = len(starts)
+        if not count:
+            return (), ()
+        candidates = []
+        for mask in range(1 << (count - 1)):
+            cuts = [0]
+            cuts.extend(index + 1 for index in range(count - 1) if mask & (1 << index))
+            cuts.append(count)
+            classes = [starts[begin:end] for begin, end in zip(cuts, cuts[1:])]
+            if any(group[-1] - group[0] > 6 for group in classes):
+                continue
+            columns = tuple(group[-1] for group in classes)
+            sizes = tuple(len(group) for group in classes)
+            separation = sum(
+                max(0, 4 - (later - earlier))
+                for earlier, later in zip(columns, columns[1:])
+            )
+            padding = sum(
+                column - required
+                for group, column in zip(classes, columns)
+                for required in group
+            )
+            candidates.append(((len(classes), separation, padding, sizes), columns, sizes))
+        _key, columns, sizes = min(candidates)
+        return columns, sizes
+
+    def test_exact_boundaries_repeated_starts_and_every_objective(self) -> None:
+        cases = {
+            (): ((), ()),
+            (10,): ((10,), (1,)),
+            (10, 16): ((16,), (2,)),
+            (10, 17): ((10, 17), (1, 1)),
+            (5, 5, 5, 11): ((11,), (4,)),
+            (7, 13, 17): ((7, 17), (1, 2)),
+            # Fewest classes wins even over the zero-padding three-way split.
+            (2, 6, 10): ((2, 10), (1, 2)),
+            # Separation wins before padding.
+            (2, 6, 9): ((2, 9), (1, 2)),
+            # Padding distinguishes equal class count and separation.
+            (2, 3, 9): ((3, 9), (2, 1)),
+        }
+        for values, expected in cases.items():
+            with self.subTest(values=values):
+                selected = select_classes(values)
+                self.assertEqual(expected, (selected.columns, selected.sizes))
+                self.assertEqual(expected, self.partition_oracle(values))
+
+        # Equal numeric objectives use the lexicographically smallest sizes.
+        selected = select_classes((2, 6, 10))
+        self.assertEqual((1, 2), selected.sizes)
+        alternatives = [
+            ((2, 10), (1, 2)),
+            ((6, 10), (2, 1)),
+        ]
+        metrics = []
+        for columns, sizes in alternatives:
+            classes = ((2,), (6, 10)) if sizes == (1, 2) else ((2, 6), (10,))
+            metrics.append((
+                len(classes),
+                sum(max(0, 4 - (b - a)) for a, b in zip(columns, columns[1:])),
+                sum(column - value for group, column in zip(classes, columns) for value in group),
+                sizes,
+            ))
+        self.assertEqual(metrics[0][:3], metrics[1][:3])
+        self.assertLess(metrics[0][3], metrics[1][3])
+
+    def test_source_order_never_changes_selection(self) -> None:
+        expected = ((7, 17), (1, 2))
+        for values in itertools.permutations((7, 13, 17)):
+            with self.subTest(values=values):
+                selected = select_classes(values)
+                self.assertEqual(expected, (selected.columns, selected.sizes))
+
+    def test_exhaustive_small_inventory_partition_oracle(self) -> None:
+        checked = 0
+        for count in range(1, 7):
+            for values in itertools.combinations_with_replacement(
+                (2, 3, 4, 8, 9, 14, 15), count
+            ):
+                with self.subTest(values=values):
+                    selected = select_classes(values)
+                    self.assertEqual(
+                        self.partition_oracle(values),
+                        (selected.columns, selected.sizes),
+                    )
+                checked += 1
+        self.assertEqual(1715, checked)
+
+    def test_deep_item_inventory_has_no_recursion_dependency(self) -> None:
+        self.assertGreater(1100, sys.getrecursionlimit())
+        selected = select_classes((5,) * 1100)
+        self.assertEqual(((5,), (1100,)), (selected.columns, selected.sizes))
 
 
 class PackageFixtures:
@@ -413,7 +513,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
         self.current()
         self.write(
             "broken.h.md",
-            "## Structure\n~~~quoll\n  broken statement\n  wide    " + "x" * 100 + "\n~~~\n",
+            "## Structure\n~~~quoll\n  broken statement\n  wide  valid\n~~~\n",
         )
         script = TEST_DIR.parent / "scripts" / "check_blocks.py"
         result = subprocess.run(
@@ -427,7 +527,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
         self.assertIn("problems: 1", result.stdout)
 
         (self.root / "broken.h.md").write_text(
-            "## Structure\n~~~~quoll\n  first    valid\n~~~  not a closing fence\n  second   also valid\n~~~~\n",
+            "## Structure\n~~~~quoll\n  first   valid\n~~~  not a closing fence\n  second  also valid\n~~~~\n",
             encoding="utf-8",
         )
         result = subprocess.run(
@@ -436,7 +536,8 @@ class PackageCase(PackageFixtures, unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertIn("problems: 0", result.stdout)
+        self.assertIn("continuation starts at column 2; expected 5", result.stdout)
+        self.assertIn("problems: 1", result.stdout)
 
     def test_block_command_uses_only_plain_atx_view_boundaries(self) -> None:
         self.current()
@@ -492,17 +593,17 @@ class PackageCase(PackageFixtures, unittest.TestCase):
                 closed = heading in {"# Outside", "## Outside"}
                 self.assertIn("problems: 0" if closed else "problems: 1", result.stdout)
 
-    def test_block_command_ignores_width_and_fillable_lines(self) -> None:
+    def test_block_command_ignores_fillable_lines_and_preserves_input(self) -> None:
         self.current()
-        first = "  workspace    " + "x" * 40
-        continuation = "               " + "y" * (100 - len(first) - 1)
+        first = "  workspace  " + "x" * 40
+        continuation = "             " + "y" * (100 - len(first) - 1)
         wide_first = "  release    " + "x" * 80
         wide_continuation = "             " + "y" * 20
         text = (
             "## Structure\n```\n"
             + first + "\n" + continuation + "\n"
             + wide_first + "\n" + wide_continuation + "\n"
-            + "  depth    already filled\n"
+            + "  depth      already filled\n"
             + "```\n"
         )
         self.write("fillable.h.md", text)
@@ -604,6 +705,7 @@ class PackageCase(PackageFixtures, unittest.TestCase):
                 "GRAM-12": "GRAM-49",
                 "GRAM-25": "GRAM-37",
                 "GRAM-37": "GRAM-58",
+                "GRAM-51": "GRAM-65",
             },
         }
         sources = {

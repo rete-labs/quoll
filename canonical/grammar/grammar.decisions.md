@@ -137,12 +137,26 @@ prelude = []
 *Rejected* 92, one [column] more than the widest line in the language's first sketch, a number with no reason; 80, which would rewrap nearly every [view block]; and no limit, under which a long line wraps to the margin in an editor and scrolls sideways on a page.
 *Formerly* GRAM-13
 
-**GRAM-51. Start a [view block]'s statements in one [column], and take a [construct] written against a writer's rule as the [construct] it reads as.**
-*Stated by* [column] and [slips].
-*Because* a breach of a rule [slips] names is a slip in what its writer wrote, where a line part of no [construct] says nothing this part states.
-*Because* one [column] lets a reader run down a [view block]'s names and its statements apart.
-*Rejected* the [column] as part of what makes an [item], which turns a statement one space off into lines part of no [construct].
+**GRAM-51.** *Superseded by* GRAM-65
+
+**GRAM-65. Align statements by adaptive [alignment class]es selected within [alignment scope]s, with exact [required start]-based [column]s and deterministic extreme-name [placement], and keep a [construct] written against a writer's rule readable as that [construct].**
+*Stated by* [required start], [alignment scope], [alignment class], [class choice], [placement], [continuations], [preserved breaks], [slips] and [alignment slips].
+*Because* bounded classes align similarly sized names without unconstrained per-item starts or excessive padding, while exact longest-member [column]s avoid padding added only for separation.
+*Because* selecting contiguous partitions globally makes class count, separation, padding and deterministic tie-breaking independent of source order, with the six-column spread bounding each member's extra separator to eight spaces.
+*Because* existing groups and contiguous ungrouped runs give alignment its structural boundaries, while ignoring blank lines keeps presentation-only spacing from changing class membership.
+*Because* the smallest-fitting-class fallback and final item-indentation-plus-two fallback avoid preventable [width] breaches without letting extreme names distort class formation.
+*Because* preserving compliant line breaks limits rewrapping to statements whose [placement] or [width] requires it.
+*Because* structural checking can recompute the complete [placement] while [slips] and [alignment slips] keep a writer's spacing or structural error from changing what the source says.
+*Accepting* deterministic class boundaries that can change when membership changes, adjacent classes whose separation can remain below four when the selected class count cannot achieve more within the spread bound, unusually wide scopes with four or more classes, several extreme names sharing a fitting class rather than their own later class, and an extreme name or unbreakable chunk that still overflows every fallback; a formatter and structural checker must agree on class construction, [placement] and [continuations].
+*Rejected* unconstrained per-item statement starts; one global [column] for a whole [view block] or one unconditional [column] per group, which either admit no readable overflow or force unrelated exceptions; greedy or fixed-band classes, which choose inferior or arbitrary boundaries; spread limits of four, five, eight or twelve, which fragment ordinary layouts or permit excessive padding; whole-view scopes or blank-line-separated scopes; zero or eight-column minimum separation, separation prioritized over class count, or a fixed three-class cap; preserving arbitrary inline or next-line [placement], requiring every statement inline, checking [continuations] alone, or making alignment part of [item] recognition.
 *Formerly* GRAM-14
+
+**GRAM-66. Expose statement alignment as a named [layout.header] of the grammar module, independently of its basic grammar.**
+*Stated by* [alignment].
+*Because* independent interfaces let parsing, meaning, reference and rendering consumers use basic grammar without class selection, while formatting and alignment checking select the additional contract.
+*Because* a named [layout.header] in the existing module keeps notation and decisions together without a new membership boundary or a second decision history.
+*Accepting* consumers of complete canonical notation selecting both public interfaces, no inclusion or aggregate interface joining them implicitly, and alignment decisions remaining beside the other grammar decisions; future tool command and process boundaries remain unsettled.
+*Rejected* alignment in the default grammar, which mixes basic parsing with formatting policy; and a separate alignment submodule, which adds membership, exposure and decision-history joins out of proportion to one notation concern.
 
 **GRAM-52. Head a [section] as the language names it, once, and let every [entry] stand under any heading of an [entry] file.**
 *Stated by* [section] and [written].
