@@ -19,38 +19,37 @@ What the language is, for whoever reads or writes a [package] in it, agent or pe
 ## Structure
 
 ```
-  purpose         a language for the maintained source of a system: permanent non-code contracts and
-                  abstract designs, canonical native code with its [decision]s, canonical Quoll and
-                  mixed sources, and the derived [workflow.generation.target]s and temporary design
-                  views around them; every local agent-authored change is
-                  [workflow.generation.generation activity], while [workflow.generation.source] and
-                  [workflow.generation.target] distinguish authority rather than who writes
-  reach           any system designed over a long series of changes, software first; the core, the
-                  language as defined here, names no domain, a domain's notions, software's among
-                  them, coming in a framework, as [workflow.profile.framework rules] has it
+  purpose    a language for the maintained source of a system: permanent non-code contracts and
+             abstract designs, canonical native code with its [decision]s, canonical Quoll and mixed
+             sources, and the derived [workflow.generation.target]s and temporary design views
+             around them; every local agent-authored change is
+             [workflow.generation.generation activity], while [workflow.generation.source] and
+             [workflow.generation.target] distinguish authority rather than who writes
+  reach      any system designed over a long series of changes, software first; the core, the
+             language as defined here, names no domain, a domain's notions, software's among them,
+             coming in a framework, as [workflow.profile.framework rules] has it
 
-  writers         agents, under people's supervision or on their own; people may write a source, but
-                  are not expected to
-  readers         people above all, engineers and architects fluent in the design of [module]s who
-                  build software with AI, the language assuming that design and teaching none of it;
-                  and agents
+  writers    agents, under people's supervision or on their own; people may write a source, but are
+             not expected to
+  readers    people above all, engineers and architects fluent in the design of [module]s who build
+             software with AI, the language assuming that design and teaching none of it; and agents
 
-  goal            a flat cost of change with the least reading: a change of a given size costs the
-                  same however many came before it, over a whole workflow and every artifact it
-                  maintains or generates, while people read only what a sound change needs
-  paradigm        a programming language one level up, natural to engineers and architects: its
-                  [semantics.design.unit] the [module], and every other [paradigm] a style a
-                  framework declares over [module]s, among its [workflow.profile.framework rules]
-  character       simple, as elegant C is rather than convoluted C++, and grown from practice rather
-                  than theory
+  goal       a flat cost of change with the least reading: a change of a given size costs the same
+             however many came before it, over a whole workflow and every artifact it maintains or
+             generates, while people read only what a sound change needs
+  paradigm   a programming language one level up, natural to engineers and architects: its
+             [semantics.design.unit] the [module], and every other [paradigm] a style a framework
+             declares over [module]s, among its [workflow.profile.framework rules]
+  character  simple, as elegant C is rather than convoluted C++, and grown from practice rather than
+             theory
 
   open:
-    measure         how the [goal] is to be checked over a comparable series of changes across
-                    workflows, separating agent effort from human reading and structural erosion;
-                    its protocol is neither designed nor run
-    pilot evidence  canonical native, Quoll-owned generation and mixed source workflows supply
-                    concrete cases for their mechanisms and later [decision]s, with detailed
-                    evidence plans belonging to work items and the separate benchmarking project
+    measure  how the [goal] is to be checked over a comparable series of changes across workflows,
+             separating agent effort from human reading and structural erosion; its protocol is
+             neither designed nor run
+    pilot evidence      canonical native, Quoll-owned generation and mixed source workflows supply
+                        concrete cases for their mechanisms and later [decision]s, with detailed
+                        evidence plans belonging to work items and the separate benchmarking project
     structural tooling  model-aware rendering, IDE navigation and structural diffs over changed
                         [item]s, relations, dependents and [decision]s, rather than colorized text
                         lines alone; canonical Markdown/TOML remains the bootstrap representation

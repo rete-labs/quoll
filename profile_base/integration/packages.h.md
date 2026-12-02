@@ -9,20 +9,20 @@ Ecosystem-owned publication and [foundation.dependency] evidence: [package ident
 ```
   package identity  the stable ecosystem-owned [foundation.identity] of a [foundation.package],
                     independent of its hosting or storage location
-  version           the ecosystem-owned state identifier under which a [foundation.package] is
-                    published and selected under its [package identity]
-  dependency mapping  the identification of each [foundation.dependency] declared by a
-                      [foundation.package], with its ecosystem-owned requirement and target
-                      [package identity]
+  version   the ecosystem-owned state identifier under which a [foundation.package] is published and
+            selected under its [package identity]
+  dependency mapping        the identification of each [foundation.dependency] declared by a
+                            [foundation.package], with its ecosystem-owned requirement and target
+                            [package identity]
   selected state    the exact state selected for a [foundation.package] or [foundation.dependency],
                     evidenced by an immutable registry [version], source revision, vendored state,
                     content digest or equivalent ecosystem evidence rather than a requirement or
                     selector alone
   lock evidence     optional evidence from the ecosystem's own lock or equivalent record supporting
                     a [selected state], without replacing the native resolver's authority
-  exposure          an externally visible association of a name or path with a whole
-                    [foundation.interface] of a [foundation.package], identifying that
-                    [foundation.interface] rather than copying it
+  exposure  an externally visible association of a name or path with a whole [foundation.interface]
+            of a [foundation.package], identifying that [foundation.interface] rather than copying
+            it
   public unit       an identified [foundation.unit] supplied through an [exposure] for reading a
                     public surface, with its exact content and locator under the [selected state];
                     it need not be a file
