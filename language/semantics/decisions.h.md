@@ -51,8 +51,10 @@ The meaning and authority of recorded choices interpreted from [profile_full.int
                          a public contract cannot depend on the history explaining it or form a
                          mutual reliance with it
     decision scope       a [module]'s [decision] may name [item]s of its
-                         [semantics.design.default interface] bare, while an [item] of every named
-                         [interface] requires qualification
+                         [semantics.design.default interface] and [semantics.design.body] bare, both
+                         halves where [profile_full.design.pair evidence] carries one
+                         [profile_full.design.pair target identity] for a [semantics.design.body]
+                         [item], while an [item] of every named [interface] requires qualification
     decision separation  each [profile_base.foundation.package] retains authority over its own
                          [decision] collection and stable IDs, including where another
                          [profile_base.foundation.package] is derived from it; derivation alone

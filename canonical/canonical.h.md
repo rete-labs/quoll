@@ -251,8 +251,10 @@ The canonical Quoll realization: where each thing of a canonical [package] or [w
              bare, while outside such an [item] every [interface] [item] needs qualification; a
              public consumer [interface]'s paired [item] retains that owning [interface]'s scope,
              its `impl` relation adding none of the implemented provider [interface]'s [item]s bare;
-             a [module]'s [decision] may name [item]s of its [default interface] bare, while an
-             [item] of every named [interface] requires qualification; an unqualified name otherwise
+             a [module]'s [decision] may name [item]s of its [default interface] and [body] bare,
+             both halves where [profile_full.design.pair evidence] carries one
+             [profile_full.design.pair target identity] for a [body] [item], while an [item] of
+             every named [interface] requires qualification; an unqualified name otherwise
              names an [interface] the [module] provides, its [default interface] as `default` alone
              rather than its borne name, another of the [module]'s [decision]s by ID, or else a
              [module], root-provided [interface] or
