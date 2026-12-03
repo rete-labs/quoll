@@ -557,17 +557,17 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
 
     def test_module_decision_pool_is_body_default_and_decision_ids(self) -> None:
         package = self.make({
-            "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\n## Structure\n```\n  default_item    default\n```\n',
+            "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\n## Structure\n```\n  default_item    default\n  paired_item     default pair\n```\n',
             "mod/base.h.md": "## Structure\n```\n  included_item    included\n```\n",
             "mod/api.h.md": "## Structure\n```\n  named_item        named\n  unrelated_item    unrelated\n```\n",
-            "mod/mod.body.md": "## Flow\n```\n  body_only    body\n```\n",
+            "mod/mod.body.md": "## Flow\n```\n  body_only    body\n  impl [default]:\n    paired_item    body pair\n```\n",
             "mod/mod.decisions.md": """\
                 +++
                 [aliases]
                 unrelated_item = "default.default_item"
                 +++
                 **D-1. Scoped decision**
-                *Stated by* [default_item], [included_item], [body_only], [api.named_item], and [default.default_item]
+                *Stated by* [default_item], [included_item], [body_only], [paired_item], [api.named_item], and [default.default_item]
                 *Because* [named_item] is outside the bare pool, [unrelated_item] is an alias, and D-2 plus [D-2] name the other decision.
 
                 **D-2. Other**
@@ -585,11 +585,15 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
             [str(finding) for finding in findings],
         )
         self.assertNotIn("semantic.alias-unique", {finding.rule for finding in findings})
-        _evidence, targets = self.target_sites(package)
+        evidence, targets = self.target_sites(package)
         expected = {
             "default_item": {f"{PID}:item:mod:mod:default_item"},
             "included_item": {f"{PID}:item:mod:base:included_item"},
             "body_only": {f"{PID}:body-item:mod:body_only"},
+            "paired_item": {
+                f"{PID}:body-item:mod:paired_item",
+                f"{PID}:item:mod:mod:paired_item",
+            },
             "api.named_item": {f"{PID}:item:mod:api:named_item"},
             "default.default_item": {f"{PID}:item:mod:mod:default_item"},
             "unrelated_item": {f"{PID}:item:mod:mod:default_item"},
@@ -598,6 +602,14 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
         for reference, identity in expected.items():
             with self.subTest(reference=reference):
                 self.assertEqual(identity, targets[reference])
+        self.assertEqual(
+            expected["paired_item"],
+            {
+                site.target
+                for site in evidence.sites
+                if site.path == "mod/mod.decisions.md" and site.reference == "paired_item"
+            },
+        )
         self.assertNotIn("named_item", targets)
 
     def test_body_aliases_use_file_scope_but_collide_with_every_pair_pool(self) -> None:
