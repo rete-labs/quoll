@@ -1,1 +1,7 @@
-dependencies = []
+[[dependencies]]
+id = "pkg:quoll/quoll-lang.org/quoll/profile_base@v0.8.0"
+hash = "122051c78b12cb63f984c5365a1ed6e6f8e53f3197877591a84f48a9db2306cbf5f3"
+[[dependencies.sources]]
+locator = "github.com/rete-labs/quoll/profile_base@v0.8.0"
+commit = "48f3ad787d8d8d9e0f5355f973569b3c0da641ce"
+tag = "profile_base/v0.8.0"
