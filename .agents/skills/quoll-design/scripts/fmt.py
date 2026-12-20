@@ -2,11 +2,13 @@
 
 Usage: python3 -I fmt.py <package dir>
 
-Only Structure, Flow and Rules views in canonical plain-ATX sections are changed.
+Only standard and opaque views in canonical plain-ATX sections are changed.
 Adaptive statement columns and extreme-name placement come from alignment.py.
-Compliant line breaks, item text and order, openers, blank lines, line endings and
-all text outside those views stay as written. A required change retains the
-established greedy 100-column wrapping for the affected statement.
+Compliant line breaks, item text and order, openers, blank lines, line endings,
+opaque heading spelling and all text outside those views stay as written. A
+required change retains the established greedy 100-column wrapping for the
+affected statement. A file still carrying retired notation is reported and left
+unchanged.
 """
 from __future__ import annotations
 
@@ -16,7 +18,13 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from alignment import Item, StatementRun, WIDTH, analyze_view, chunks, content  # noqa: E402
-from quollcheck import _view_blocks, require_current_package_edition  # noqa: E402
+from quollcheck import (  # noqa: E402
+    _front_keys,
+    _parse_view,
+    _view_blocks,
+    require_current_package_edition,
+    self_implemented_paths,
+)
 
 
 def _ending(line: str) -> str:
@@ -152,6 +160,27 @@ def format_text(text: str) -> str:
     return "".join(lines)
 
 
+def retired_notation(
+    text: str, kind: str, self_implemented: bool = False
+) -> tuple[list[tuple[int, str]], bool]:
+    """Return a source file's retired opener lines and whether it holds the retired key.
+
+    ``self_implemented`` tells whether a header declares self implementation by
+    ``implements``, which retires a ``defines:`` in its Structure as the retired
+    key does.
+    """
+
+    lines = text.splitlines(keepends=True)
+    front = _front_keys(text)
+    default_defines = (
+        kind == "body" or front.get("implementation") == "self" or self_implemented
+    )
+    openers: list[tuple[int, str]] = []
+    for view, start, end in _view_blocks(lines):
+        _parse_view(lines, start, end, view=view, default_defines=default_defines, retired=openers)
+    return openers, "implementation" in front
+
+
 def main(arguments: list[str]) -> int:
     if len(arguments) != 1:
         print("usage: fmt.py <package dir>", file=sys.stderr)
@@ -167,19 +196,33 @@ def main(arguments: list[str]) -> int:
         return 2
 
     changed = 0
+    retired = 0
+    self_implemented = self_implemented_paths(root)
     for path in sorted(root.rglob("*.md")):
         relative = path.relative_to(root)
         if any(part.startswith(".") for part in relative.parts):
             continue
         if not path.name.endswith((".h.md", ".body.md")):
             continue
+        kind = "body" if path.name.endswith(".body.md") else "header"
         original = path.read_bytes().decode("utf-8")
+        openers, retired_key = retired_notation(original, kind, relative.as_posix() in self_implemented)
+        if openers or retired_key:
+            retired += 1
+            carried = [
+                f"{len(openers)} retired opener line{'s' if len(openers) != 1 else ''}" if openers else "",
+                "retired key implementation" if retired_key else "",
+            ]
+            print(f"{relative}: retired notation; left unchanged ({'; '.join(part for part in carried if part)})")
+            continue
         formatted = format_text(original)
         if formatted != original:
             path.write_bytes(formatted.encode("utf-8"))
             changed += 1
             print(relative)
     print(f"formatted: {changed}")
+    if retired:
+        print(f"retired notation left unchanged: {retired}")
     return 0
 
 

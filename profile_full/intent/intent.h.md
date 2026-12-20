@@ -3,81 +3,74 @@ kind = "provider"
 "module lead" = true
 prelude = []
 +++
-Decision and entry realization evidence for a [profile_base.foundation.module] or another attached [profile_base.foundation.unit]: stable [decision collection] [profile_base.foundation.identity], explicit [owner attachment], [decision occurrence] and [reference occurrence] discovery, and [entry occurrence], [entry identity], [entry form], [field occurrence], [successor evidence], [former identity] and [writer role evidence] preserving recorded intent without judging its correctness.
+Decision-entry evidence for a [profile_base.foundation.module] or [profile_base.foundation.workspace].
 
 ## Structure
 
 ```
-  decision collection   an identity-bearing [profile_base.foundation.unit] holding decisions,
-                        independent of the [profile_base.foundation.artifact]s carrying its
-                        occurrences
+  defines:
+    field role  the semantic role of a field: the [profile_base.foundation.item]s enacting the
+                choice; reasons; accepted costs; revisit conditions; rejected alternatives;
+                successor designation; an identity formerly borne; or writer role
+
+  decision entry    a discovered recorded entry in a [profile_base.foundation.artifact], preserving
+                    its concrete form, place and the evidence needed to revisit it
+  decision collection   an owner-scoped collection explicitly containing [decision entry]s,
+                        independent of the [profile_base.foundation.artifact]s and storage locations
+                        carrying them
   owner attachment  the explicit relation of a [decision collection] to exactly one owning
-                    [profile_base.foundation.module]
-  decision occurrence   a discovered decision in a [profile_base.foundation.artifact], preserving
-                        its concrete form and the evidence needed to revisit it, with its
-                        [decision collection] and owning [profile_base.foundation.module] context
-  entry occurrence  a discovered recorded entry in a [profile_base.foundation.artifact], preserving
-                    its concrete form, place and attached-unit evidence, with its
-                    [decision collection] and owning [profile_base.foundation.module] context where
-                    it belongs to one
-  reference occurrence  a [profile_base.integration.references.occurrence] standing in a
-                        [decision occurrence] or [entry occurrence], carrying the same collection,
-                        owner or other attached-unit context
-  entry identity    the stable identifier attributed to an [entry occurrence], retaining its
-                    spelling and attached-unit context across changes to its carrying
+                    [profile_base.foundation.module] or [profile_base.foundation.workspace]
+  entry identity    the stable [profile_base.foundation.identity] attributed to a [decision entry],
+                    scoped by its [decision collection] and retained across changes to its carrying
                     [profile_base.foundation.artifact] or location
-  entry form        the active or pointer-only form of an [entry occurrence], preserving its
-                    statement and fields or its sole successor pointer as written
-  field occurrence  a discovered field of an [entry occurrence], preserving its field word, order,
-                    text and contained [reference occurrence]s
-  successor evidence    the successor identifier and pointer spelling declared by an [entry form],
-                        without judging whether supersession is semantically correct
-  former identity   the former identifier and whole- or in-part relation declared for an
-                    [entry occurrence], preserving its historical identity evidence
-  writer role evidence  the declared writer role carried by an [entry occurrence]'s Taken by field,
-                        preserving its text without treating it as a ratified verdict
+  entry reference   a [profile_base.foundation.reference] designating an [entry identity] under the
+                    collection-local visibility of a [decision collection], preserving its concrete
+                    form and place and supplying [profile_base.integration.references.occurrence]
+                    and [profile_base.integration.references.target identity] evidence, or
+                    [profile_base.integration.finding.uncertain] where its designation, visibility
+                    or target is not established
+  entry form        the active statement and fields or pointer-only form of a [decision entry],
+                    preserved as written, a pointer-only form designating its sole successor through
+                    an [entry reference]
+  field occurrence  a discovered field of a [decision entry], preserving its [field role], contents
+                    and place, with contained [profile_base.integration.references.occurrence]
+                    evidence, including [entry reference] evidence where applicable
+  successor evidence    the [entry reference] declared by an [entry form] to designate its
+                        successor, with the resolved successor [entry identity] or
+                        [profile_base.integration.finding.uncertain]
+  former identity   an [entry identity] formerly borne by the same [decision entry], with the
+                    declared whole- or in-part relation
+  writer role evidence  the writer role declared for a [decision entry], preserving its concrete
+                        statement and place
 ```
 
 ## Rules
 
 ```
-  requires:
-    collection identity  every [decision collection] retains its [profile_base.foundation.identity]
-                         across changes to the [profile_base.foundation.artifact]s carrying its
-                         occurrences; no [profile_base.foundation.artifact] or storage location
-                         supplies that identity
-    explicit owners      every [decision collection] has [owner attachment] to exactly one owning
-                         [profile_base.foundation.module], independent of where its occurrences are
-                         carried
-    intent occurrence discovery  every decision in the provider's declared
-                                 [profile_base.foundation.artifact] scope yields a
-                                 [decision occurrence], and every
-                                 [profile_base.foundation.reference] in one a
-                                 [reference occurrence], under
-                                 [profile_base.integration.references.occurrence discovery],
-                                 [profile_base.integration.references.resolution],
-                                 [profile_base.integration.references.fidelity] and
-                                 [profile_base.integration.references.uncertain finding]; this
-                                 supplies realization evidence alone for closed change, judging no
-                                 decision's meaning or semantic correctness and no statement's
-                                 required rewrite
-    entry coverage       every entry in the provider's declared [profile_base.foundation.artifact]
-                         scope yields an [entry occurrence], every field a [field occurrence] and
-                         every [profile_base.foundation.reference] in one a [reference occurrence],
-                         with artifact, place and attached-unit context preserved whether the entry
-                         is active, pointer-only, module-owned or workspace-attached
-    entry identity evidence      every [entry occurrence] receives [entry identity] and [entry form]
-                                 evidence, including its stable ID, active or pointer-only form and
-                                 any [successor evidence] or [former identity]; the provider judges
-                                 neither the correctness of those declarations nor the decision's
-                                 meaning
-    field evidence       every [field occurrence] preserves its field word, order, complete text and
-                         [reference occurrence]s under its [entry occurrence], with no field
-                         normalized into consumer meaning or omitted because its declaration is
-                         invalid
-    entry uncertainty    missing, duplicate, ambiguous or unsupported [entry occurrence],
-                         [entry identity], [entry form], [field occurrence], successor, former or
-                         [writer role evidence] yields a
-                         [profile_base.integration.references.uncertain finding] naming the affected
-                         entry and open context, never an invented identity or silent omission
+  collection coverage  the recorded entries in the [profile_base.foundation.artifact]s the caller
+                       supplies yield a [decision collection] and [owner attachment] for each owning
+                       [profile_base.foundation.module] or [profile_base.foundation.workspace], each
+                       collection containing its owner's [decision entry]s
+  entry coverage       every recorded entry in the [profile_base.foundation.artifact]s the caller
+                       supplies yields a [decision entry], and every declared field in one a
+                       [field occurrence]
+  decision history     every [decision entry] yields its [entry identity] and [entry form], its
+                       identity scoped by its [decision collection]; every pointer-only [entry form]
+                       yields [successor evidence], every declaration of an identity formerly borne
+                       by the same entry yields [former identity], and every declaration of a writer
+                       role yields [writer role evidence]
+  entry reference discovery  every candidate designation of an [entry identity] within a
+                             [decision collection] in the
+                             [profile_base.foundation.artifact]s the caller supplies yields an
+                             [entry reference] with collection-local visibility and base
+                             [profile_base.integration.references.occurrence] and
+                             [profile_base.integration.references.target identity] evidence where
+                             established
+  entry completeness   missing, duplicate, ambiguous or unsupported [decision collection],
+                       [owner attachment], [decision entry], [entry identity], [entry form],
+                       [field occurrence], [successor evidence], [former identity] or
+                       [writer role evidence], or an unestablished [entry reference] designation,
+                       visibility or target, yields one
+                       [profile_base.integration.finding.uncertain] naming the affected entry or
+                       collection and what remains open
 ```

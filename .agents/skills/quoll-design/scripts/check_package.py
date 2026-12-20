@@ -1,4 +1,4 @@
-"""Check a current 0.7.0 package or workspace against an optional baseline."""
+"""Check a current 0.8.0 package or workspace against an optional baseline."""
 
 from __future__ import annotations
 
@@ -30,9 +30,9 @@ EPILOG = (
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=DESCRIPTION, epilog=EPILOG)
-    result.add_argument("current", metavar="CURRENT", nargs="?", help="current 0.7.0 package directory")
+    result.add_argument("current", metavar="CURRENT", nargs="?", help="current 0.8.0 package directory")
     result.add_argument("--workspace", metavar="WORKSPACE", help="check a workspace and each current member independently")
-    result.add_argument("--base", metavar="BASELINE", help="same-0.7.0 diff/lifetime baseline")
+    result.add_argument("--base", metavar="BASELINE", help="same-0.8.0 diff/lifetime baseline")
     result.add_argument(
         "--dependency",
         metavar="DEPENDENCY",

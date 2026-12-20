@@ -14,7 +14,7 @@ For each defect, demonstrate that its regression fails under the old implementat
 
 ## Bounded real-input smoke
 
-Run each changed command against actual repository inputs or the closest semantically valid integrated overlay. Record wall-time and address-space limits, exit status, output, and peak memory where available. At an intermediate migration stage, distinguish a semantic check whose input is currently invalid from structural commands that can still run; report the invalid semantic check as such rather than as a successful validation. Resource limits catch runaway defects but do not by themselves establish correctness.
+Run each changed command against actual repository inputs or the closest semantically valid integrated overlay. Record exit status and output for every changed command, and wall time, address-space limits and peak memory only where the change touches termination, recursion or resource behavior. At an intermediate migration stage, distinguish a semantic check whose input is currently invalid from structural commands that can still run; report the invalid semantic check as such rather than as a successful validation. Resource limits catch runaway defects but do not by themselves establish correctness.
 
 ## Independent review
 

@@ -1,9 +1,9 @@
 +++
 kind = "consumer"
-implementation = "self"
+implements = ["alignment"]
 prelude = []
 +++
-How the [grammar.item]s of a canonical Quoll [grammar.view block] align their statements, for whoever writes or formats one and for a structural checker: [required start]s, [alignment scope]s and adaptive [alignment class]es, exact statement and continuation [grammar.column]s, extreme-name [placement] and preservation of compliant line breaks, while [alignment slips] leave every [grammar.construct] readable as written.
+How the [grammar.item]s of a Quoll [grammar.view block] align their statements, for whoever writes or formats one and for a structural checker: [required start]s, [alignment scope]s and adaptive [alignment class]es, exact statement and continuation [grammar.column]s, extreme-name [placement] and preservation of compliant line breaks, while [alignment slips] leave every [grammar.construct] readable as written.
 
 ## Structure
 
@@ -11,13 +11,14 @@ How the [grammar.item]s of a canonical Quoll [grammar.view block] align their st
   required start   the [grammar.column] at which an [grammar.item]'s statement starts inline with
                    its minimum separation: its [grammar.item] indentation plus its name's length
                    plus two
-  alignment scope  one group of a [grammar.view block], an `impl` stack included, or one contiguous
-                   run of the [grammar.item]s outside every group; blank lines do not split a scope
+  alignment scope  one group of a [grammar.view block], including one opened by its single
+                   `implements` [grammar.opener], or one contiguous run of the [grammar.item]s
+                   outside every group; blank lines do not split a scope
   alignment class  one nonempty class in a partition of an [alignment scope]: its membership is
                    contiguous after the scope's [grammar.item]s are sorted by [required start],
-                   independent of source order, its members' largest and smallest [required start]s
-                   are at most six [grammar.column]s apart, and its own column is exactly its
-                   largest [required start]
+                   independent of source order, its members' largest and smallest
+                   [required start]s are at most six [grammar.column]s apart, and its own column
+                   is exactly its largest [required start]
 ```
 
 ## Rules
@@ -44,7 +45,6 @@ How the [grammar.item]s of a canonical Quoll [grammar.view block] align their st
                       line-breaking behavior for that statement alone, with no whole-statement or
                       whole-document normalization otherwise
 
-  ensures:
-    alignment slips  a [grammar.construct] written against [class choice], [placement] or
-                     [continuations] is still the [grammar.construct] it reads as
+  alignment slips  a [grammar.construct] written against [class choice], [placement] or
+                   [continuations] is still the [grammar.construct] it reads as
 ```

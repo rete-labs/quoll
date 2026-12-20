@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 
 
@@ -15,6 +16,9 @@ sys.path.insert(0, str(TEST_DIR.parent / "scripts"))
 from quollcheck import (  # noqa: E402
     Finding,
     Package,
+    _opener,
+    _parse_view,
+    _view_blocks,
     check_package,
     check_workspace,
     decision_lifetime_findings,
@@ -26,6 +30,99 @@ from quollcheck import (  # noqa: E402
 
 
 PID = "pkg:quoll/example.com/demo"
+
+
+def module_mapping(modules) -> str:
+    return "[modules]\n" + "".join(
+        f"\"{module.replace('/', '.')}\" = \"{module}\"\n" for module in modules
+    )
+
+
+def define_unmarked_structure(text: str) -> str:
+    """Mark an ordinary consumer header's unmarked Structure items `defines:`.
+
+    An unmarked item is implementation-required in every view, so a fixture header
+    whose Structure items are self-contained declarations says so.
+    """
+
+    lines = text.splitlines(keepends=True)
+    edits = []
+    for view, start, end in _view_blocks(lines):
+        if view != "Structure":
+            continue
+        parsed = _parse_view(lines, start, end)
+        runs = []
+        run = []
+        for item in parsed:
+            if item.direction is None and item.impl is None:
+                run.append(item)
+            elif run:
+                runs.append(run)
+                run = []
+        if run:
+            runs.append(run)
+        candidates = [
+            len(lines[index]) - len(lines[index].lstrip(" "))
+            for index in range(start, end)
+            if lines[index].strip() and not lines[index].lstrip(" ").startswith("\t")
+        ]
+        if not candidates:
+            continue
+        base = min(candidates)
+        for items in runs:
+            first = items[0].line - 1
+            stop = end
+            for index in range(first + 1, end):
+                raw = lines[index]
+                indent = len(raw) - len(raw.lstrip(" "))
+                if indent == base and raw.strip() and _opener(raw.strip()) is not None:
+                    stop = index
+                    break
+            edits.append((first, stop, base))
+    for first, stop, base in reversed(edits):
+        newline = "\r\n" if lines[first].endswith("\r\n") else "\n"
+        for index in range(first, stop):
+            if lines[index].strip():
+                lines[index] = "  " + lines[index]
+        lines.insert(first, " " * base + "defines:" + newline)
+    return "".join(lines)
+
+
+def front_matter(text: str) -> dict:
+    """Parse a fixture's front matter; absent or malformed matter has no keys."""
+
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "+++":
+        return {}
+    try:
+        closing = lines.index("+++", 1)
+    except ValueError:
+        return {}
+    try:
+        return tomllib.loads("\n".join(lines[1:closing]))
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def own_interface_name(relative: str, package_name: str = "demo") -> str:
+    """Return the name by which a header's own interface answers in `implements`."""
+
+    name = relative.rsplit("/", 1)[-1]
+    stem = name.removesuffix(".private.h.md").removesuffix(".h.md")
+    module = relative.rsplit("/", 1)[0] if "/" in relative else ""
+    module_name = module.rsplit("/", 1)[-1] if module else package_name
+    if name.endswith(".h.md") and not name.endswith(".private.h.md") and stem == module_name:
+        return "default"
+    return stem
+
+
+def declares_self(front: dict, own_name: str) -> bool:
+    """Tell whether a header declares self implementation, in either notation."""
+
+    if front.get("implementation") == "self":
+        return True
+    implements = front.get("implements")
+    return isinstance(implements, list) and own_name in implements
 
 
 class PackageFixtures:
@@ -53,12 +150,12 @@ class PackageFixtures:
         self.write(
             root,
             "package.quoll.toml",
-            f'id = "{PID}"\nedition = "0.7.0"\ndescription = "Demo."\ndependencies = []\n',
+            f'id = "{PID}"\nedition = "0.8.0"\ndescription = "Demo."\ndependencies = []\n',
         )
         self.write(
             root,
             "modules.quoll.toml",
-            "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n",
+            module_mapping(modules),
         )
         self.write(root, "package.lock.quoll.toml", "dependencies = []\n")
         supplied = {
@@ -103,18 +200,21 @@ class PackageFixtures:
                 return text.replace("+++\n", '+++\nkind = "consumer"\n', 1)
             return '+++\nkind = "consumer"\n+++\n' + text
 
-        def self_header(text: str) -> str:
+        def header_text(relative: str, text: str) -> str:
             text = with_kind(text)
-            if (
-                'kind = "provider"' in text
-                or "kind = 'provider'" in text
-                or "## Flow" in text
-                or re.search(r"(?m)^implementation\s*=", text) is not None
-            ):
+            front = front_matter(text)
+            if front.get("kind") == "provider" or declares_self(front, own_interface_name(relative, "demo")):
                 return text
-            if text.startswith("+++\n"):
-                return text.replace("+++\n", '+++\nimplementation = "self"\n', 1)
-            return '+++\nimplementation = "self"\n+++\n' + text
+            if relative in implemented_headers:
+                # An owning body supplies its interface's unmarked items.
+                return text
+            return define_unmarked_structure(text)
+
+        def standalone_header(relative: str, text: str) -> str:
+            text = header_text(relative, text)
+            if 'kind = "provider"' in text or "kind = 'provider'" in text or "## Flow" in text:
+                return text
+            return text.replace("+++\n", "+++\n\n", 1)
 
         def explicit_default(text: str) -> str:
             implements_line = next((line for line in text.splitlines() if line.startswith("implements")), "")
@@ -126,20 +226,21 @@ class PackageFixtures:
                 return text.replace("+++\n", '+++\nimplements = ["default"]\n', 1)
             return '+++\nimplements = ["default"]\n+++\n' + text
 
-        self.write(root, "demo.h.md", self_header("Root.\n") if "demo.h.md" not in implemented_headers else with_kind("Root.\n"))
+        self.write(root, "demo.h.md", standalone_header("demo.h.md", "Root.\n") if "demo.h.md" not in implemented_headers else header_text("demo.h.md", "Root.\n"))
         for module in modules:
             leaf = module.rsplit("/", 1)[-1]
             header = f"{module}/{leaf}.h.md"
-            self.write(root, header, self_header("Module.\n") if header not in implemented_headers else with_kind("Module.\n"))
+            self.write(root, header, standalone_header(header, "Module.\n") if header not in implemented_headers else header_text(header, "Module.\n"))
         for relative, text in supplied.items():
             if relative.endswith(".h.md"):
-                text = with_kind(text)
+                if relative not in implemented_headers:
+                    text = standalone_header(relative, text)
+                else:
+                    text = header_text(relative, text)
             if relative in body_defaults:
                 default_text = supplied.get(body_defaults[relative], "")
                 if 'kind = "provider"' not in default_text and "kind = 'provider'" not in default_text:
                     text = explicit_default(text)
-            elif relative.endswith(".h.md") and relative not in implemented_headers:
-                text = self_header(text)
             self.write(root, relative, text)
         return load_package(root, baseline=baseline)
 
@@ -379,18 +480,18 @@ class WorkspacePlanFixtures(PackageFixtures):
     ) -> None:
         package_id = pid or f"pkg:quoll/example.com/{name}"
         dependency_text = ", ".join(f'"{item}"' for item in dependencies)
-        self.write(root / name, "package.quoll.toml", f'id = "{package_id}"\nedition = "0.7.0"\ndescription = "{name}."\ndependencies = [{dependency_text}]\n')
-        self.write(root / name, "modules.quoll.toml", "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n")
+        self.write(root / name, "package.quoll.toml", f'id = "{package_id}"\nedition = "0.8.0"\ndescription = "{name}."\ndependencies = [{dependency_text}]\n')
+        self.write(root / name, "modules.quoll.toml", module_mapping(modules))
         self.write(root / name, "package.lock.quoll.toml", "dependencies = []\n")
-        self.write(root / name, f"{name}.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nRoot.\n')
+        self.write(root / name, f"{name}.h.md", '+++\nkind = "consumer"\n+++\nRoot.\n')
         for module in modules:
             leaf = module.rsplit("/", 1)[-1]
-            self.write(root / name, f"{module}/{leaf}.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nModule.\n')
+            self.write(root / name, f"{module}/{leaf}.h.md", '+++\nkind = "consumer"\n+++\nModule.\n')
         for relative, text in (decisions or {}).items():
             self.write(root / name, relative, text)
 
     def workspace(self, root: Path, members: tuple[str, ...]) -> None:
-        self.write(root, "workspace.quoll.toml", 'packages = [' + ", ".join(f'"{member}"' for member in members) + ']\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.quoll.toml", 'packages = [' + ", ".join(f'"{member}"' for member in members) + ']\nedition = "0.8.0"\ndescription = "Workspace."\n')
         self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
 
     def plan(self, root: Path, text: str):
@@ -1246,6 +1347,248 @@ class CommittedRestorationCase(WorkspacePlanFixtures, unittest.TestCase):
         self.assertIn("lifetime.successor-changed", self.rules(findings))
 
 
+class RestoredActivePredecessorCase(WorkspacePlanFixtures, unittest.TestCase):
+    """A proved restoration may also return the committed predecessor as an active entry."""
+
+    def git(self, root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(root), *arguments],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    def fixture(
+        self,
+        name: str,
+        *,
+        committed: str = "**MODEL-58. Serve five consumer interfaces**\n*Formerly* MODEL-12\n",
+        current: str = "**MODEL-58. Serve five consumer interfaces**\n*Formerly* MODEL-12\n",
+        stub_successor: str = "MODEL-111",
+        restore: bool = True,
+        relocated: bool = False,
+        cross_package: bool = False,
+    ):
+        case = self.root.parent / name
+        repository = case / "git"
+        self.write(repository, "language/model/model.decisions.md", committed)
+        repository.mkdir(parents=True, exist_ok=True)
+        self.git(repository, "init", "-q")
+        self.git(repository, "config", "user.name", "Fixture")
+        self.git(repository, "config", "user.email", "fixture@example.invalid")
+        self.git(repository, "add", "language/model/model.decisions.md")
+        self.git(repository, "commit", "-q", "-m", "fixture predecessor")
+        old = case / "baseline"
+        new = case / "current"
+        for root in (old, new):
+            self.workspace(root, ("language",))
+        self.package(old, "language", modules=("model",), decisions={
+            "model/model.decisions.md": "**MODEL-58.** *Superseded by* MODEL-111\n\n**MODEL-111. Intermediate model amendment**\n",
+        }, pid=self.LANGUAGE)
+        destination = "semantics" if relocated else "model"
+        if cross_package:
+            self.workspace(new, ("language", "canonical"))
+            self.package(new, "language", modules=("model",), decisions={}, pid=self.LANGUAGE)
+            self.package(new, "canonical", modules=("grammar",), decisions={
+                "grammar/grammar.decisions.md": current,
+            }, pid=self.CANONICAL)
+            stub_package, stub_module = self.CANONICAL, "grammar"
+        else:
+            self.package(new, "language", modules=(destination,), decisions={
+                f"{destination}/{destination}.decisions.md": current,
+            }, pid=self.LANGUAGE)
+            stub_package, stub_module = self.LANGUAGE, destination
+        restoration = f'''\
+            [[restore_committed]]
+            id = "MODEL-58"
+            package = "{self.LANGUAGE}"
+            module = "model"
+            source = "language/model/model.decisions.md"
+            uncommitted_successor = "MODEL-111"
+        ''' if restore else ""
+        plan = self.plan(case, f'''\
+            version = 1
+            withdraw_uncommitted = ["MODEL-111"]
+            [[stub]]
+            id = "MODEL-58"
+            successor = "{stub_successor}"
+            package = "{stub_package}"
+            module = "{stub_module}"
+            {restoration}
+        ''')
+        return new, old, plan, repository
+
+    def test_restored_committed_predecessor_returns_as_the_active_entry(self) -> None:
+        new, old, plan, repository = self.fixture("restored-active")
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+
+    def test_restored_active_entry_may_move_to_its_planned_destination(self) -> None:
+        new, old, plan, repository = self.fixture("restored-active-relocated", relocated=True)
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+
+    def test_restored_active_entry_requires_its_planned_restoration_record(self) -> None:
+        new, old, plan, repository = self.fixture("restored-active-unplanned", restore=False)
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.in-place-replacement", self.rules(findings))
+        self.assertIn("lifetime.successor-changed", self.rules(findings))
+        self.assertIn("lifetime.stub-shape", self.rules(findings))
+        self.assertIn("lifetime.formerly-forged", self.rules(findings))
+
+    def test_unproved_restoration_keeps_the_pointer_only_stub_shape(self) -> None:
+        new, old, plan, repository = self.fixture(
+            "restored-active-unproved",
+            committed="**MODEL-58.** *Superseded by* MODEL-46\n\n**MODEL-46. Committed amendment**\n",
+        )
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.restoration-unproved", self.rules(findings))
+        self.assertIn("lifetime.stub-shape", self.rules(findings))
+
+    def test_restored_active_entry_keeps_its_withdrawn_pointer_in_the_plan(self) -> None:
+        new, old, plan, repository = self.fixture(
+            "restored-active-pointer", stub_successor="MODEL-999"
+        )
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.restoration-shape", self.rules(findings))
+
+    def test_restored_active_entry_rejects_a_formerly_field_its_predecessor_lacks(self) -> None:
+        new, old, plan, repository = self.fixture(
+            "restored-active-forged",
+            current="**MODEL-58. Serve five consumer interfaces**\n*Formerly* MODEL-77\n",
+        )
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository)
+        self.assertIn("lifetime.formerly-forged", self.rules(findings))
+
+    def test_restored_active_entry_amended_after_head_is_review_only(self) -> None:
+        new, old, plan, repository = self.fixture(
+            "restored-active-amended",
+            current="**MODEL-58. Serve five consumer interfaces, amended**\n*Formerly* MODEL-12\n",
+        )
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+        findings = self.workspace_findings(new, old, plan, lifetime_git_root=repository, review=True)
+        self.assertEqual(
+            [
+                (
+                    "lifetime.in-place-replacement",
+                    "review",
+                    "MODEL-58",
+                    "committed entry text changed without supersession; review for possible choice replacement",
+                )
+            ],
+            [(finding.rule, finding.severity, finding.subject, finding.detail) for finding in findings],
+        )
+
+    def test_new_shape_without_a_git_root_reports_exactly_its_unproved_errors(self) -> None:
+        new, old, plan, _repository = self.fixture("restored-active-no-git-root")
+        findings = self.workspace_findings(new, old, plan)
+        self.assertEqual(
+            [
+                (
+                    "lifetime.formerly-forged",
+                    "error",
+                    "MODEL-58",
+                    "Formerly MODEL-12 is not an inherited field or planned successor link",
+                ),
+                (
+                    "lifetime.in-place-replacement",
+                    "error",
+                    "MODEL-58",
+                    "historical entry text changed despite supersession",
+                ),
+                (
+                    "lifetime.restoration-unproved",
+                    "error",
+                    "MODEL-58",
+                    "restoration requires --lifetime-git-root and read-only Git evidence",
+                ),
+                (
+                    "lifetime.stub-shape",
+                    "error",
+                    "MODEL-58",
+                    "stub must be pointer-only and name exactly MODEL-111",
+                ),
+                (
+                    "lifetime.successor-changed",
+                    "error",
+                    "MODEL-58",
+                    "committed successor link was changed or removed",
+                ),
+                (
+                    "lifetime.withdrawal-unproved",
+                    "error",
+                    "MODEL-111",
+                    "uncommitted withdrawal requires --lifetime-git-root evidence",
+                ),
+            ],
+            [(finding.rule, finding.severity, finding.subject, finding.detail) for finding in findings],
+        )
+
+    def test_restored_active_entry_may_move_to_another_package(self) -> None:
+        new, old, plan, repository = self.fixture(
+            "restored-active-cross-package", cross_package=True
+        )
+        self.assertEqual(
+            [],
+            [str(finding) for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository)],
+        )
+
+    def test_restored_active_entry_stays_silent_in_review_mode(self) -> None:
+        new, old, plan, repository = self.fixture("restored-active-review")
+        self.assertEqual(
+            [],
+            [
+                str(finding)
+                for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository, review=True)
+            ],
+        )
+        new, old, plan, repository = self.fixture("restored-active-relocated-review", relocated=True)
+        self.assertEqual(
+            [],
+            [
+                str(finding)
+                for finding in self.workspace_findings(new, old, plan, lifetime_git_root=repository, review=True)
+            ],
+        )
+
+
+class MappedLifetimeCase(PackageFixtures, unittest.TestCase):
+    def test_080_mapped_decision_lifetime_keeps_identity_and_detects_real_edits(self) -> None:
+        files = {
+            "mod/mod.h.md": "## Structure\n```\n  thing    contract\n```\n",
+            "mod/mod.decisions.md": "**D-1. Stable**\n*Stated by* [thing]\n",
+        }
+        self.make(files)
+        self.make(files, baseline=True)
+        for root, location in ((self.root, "src/config/mod"), (self.baseline_root, "old/mod")):
+            destination = root / location
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            (root / "mod").rename(destination)
+            self.write(root, "modules.quoll.toml", f'[modules]\nmod = "{location}"\n')
+        current = load_package(self.root)
+        baseline = load_package(self.baseline_root, baseline=True)
+        self.assertEqual([], current.findings)
+        self.assertEqual([], baseline.findings)
+        self.assertEqual([], decision_lifetime_findings(current, baseline, review=True))
+        self.write(
+            self.root,
+            "src/config/mod/mod.decisions.md",
+            "**D-1. Stable but edited**\n*Stated by* [thing]\n",
+        )
+        current = load_package(self.root)
+        findings = decision_lifetime_findings(current, baseline, review=True)
+        self.assert_rule(findings, "lifetime.in-place-replacement")
+        self.assertNotIn("lifetime.withdrawn", self.rules(findings))
+        self.assertEqual("src/config/mod/mod.decisions.md", findings[0].path)
+
+
 class ProseCase(PackageFixtures, unittest.TestCase):
     def test_space_hyphen_plural_and_possessive_compounds(self) -> None:
         for variant in ("source locator", "source-locator", "source locators", "source locator's"):
@@ -1723,6 +2066,86 @@ class RatifiedLifetimeFormsCase(WorkspacePlanFixtures, unittest.TestCase):
         new, old, plan = self.split_fixture("split-stale-successor")
         self.package(old, "language", decisions={"language.decisions.md": "**QUOLL-13. Original composition**\n\n**QUOLL-14. Already committed**\n"}, pid=self.LANGUAGE)
         self.assert_rule(self.workspace_findings(new, old, plan), "lifetime.successor-stale", 2)
+
+
+class NotationLifetimeCase(PackageFixtures, unittest.TestCase):
+    def test_a_retired_baseline_keeps_lifetime_and_diff_quiet(self) -> None:
+        decisions = "**D-1. Declared**\n*Stated by* [declared]\n*Because* The declaration is self-contained.\n"
+        current, baseline = self.pair(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n## Structure\n```\n  declared    self-contained declaration\n```\n## Rules\n```\n  guarantee    public what and how\n```\n',
+                "mod/mod.decisions.md": decisions,
+            },
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    self-contained declaration\n```\n## Rules\n```\n  ensures:\n    guarantee    public what and how\n```\n',
+                "mod/mod.decisions.md": decisions,
+            },
+        )
+        self.assertEqual([], baseline.findings)
+        self.assertEqual([], [str(finding) for finding in semantic_findings(baseline)])
+        self.assertEqual(
+            [("declared", None, None), ("guarantee", None, None)],
+            [(item.name, item.direction, item.opener) for item in current.module_map["mod"].header.items],
+        )
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline)])
+        self.assertEqual([], [str(finding) for finding in decision_lifetime_findings(current, baseline)])
+
+
+    def test_a_self_interface_declared_by_implements_keeps_a_retired_baseline_quiet(self) -> None:
+        retired = (
+            '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n'
+            "## Structure\n```\n  defines:\n    declared    self-contained declaration\n    second      self-contained declaration\n```\n"
+            "## Rules\n```\n  guarantee    public what and how\n```\n"
+        )
+        migrated = (
+            '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n'
+            "## Structure\n```\n  declared    self-contained declaration\n  second      self-contained declaration\n```\n"
+            "## Rules\n```\n  guarantee    public what and how\n```\n"
+        )
+        current, baseline = self.pair({"mod/mod.h.md": migrated}, {"mod/mod.h.md": retired})
+        self.assertEqual([], baseline.findings)
+        self.assertEqual([], [str(finding) for finding in semantic_findings(baseline)])
+        self.assertEqual(
+            [("declared", None, "defines"), ("second", None, "defines"), ("guarantee", None, None)],
+            [(item.name, item.direction, item.opener) for item in baseline.module_map["mod"].header.items],
+        )
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline)])
+        self.assertEqual([], [str(finding) for finding in decision_lifetime_findings(current, baseline)])
+
+        # A current tree still carrying the retired opener is not silenced by the baseline.
+        unmigrated = self.make({"mod/mod.h.md": retired})
+        self.assertEqual(
+            ["notation.retired-opener"],
+            [finding.rule for finding in check_package(unmigrated, baseline)],
+        )
+
+    def test_a_self_interface_with_defines_outside_structure_keeps_a_retired_baseline_quiet(self) -> None:
+        retired = (
+            '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n'
+            "## Flow\n```\n  defines:\n    run    a public algorithm under a retired opener\n```\n"
+            "## Rules\n```\n  defines:\n    kept    a public guarantee under a retired opener\n```\n"
+        )
+        migrated = (
+            '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n'
+            "## Flow\n```\n  run    a public algorithm under a retired opener\n```\n"
+            "## Rules\n```\n  kept    a public guarantee under a retired opener\n```\n"
+        )
+        current, baseline = self.pair({"mod/mod.h.md": migrated}, {"mod/mod.h.md": retired})
+        self.assertEqual([], baseline.findings)
+        self.assertEqual([], [str(finding) for finding in semantic_findings(baseline)])
+        self.assertEqual(
+            [("run", None, "defines"), ("kept", None, "defines")],
+            [(item.name, item.direction, item.opener) for item in baseline.module_map["mod"].header.items],
+        )
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline)])
+        self.assertEqual([], [str(finding) for finding in decision_lifetime_findings(current, baseline)])
+
+        # A current tree still carrying the retired openers is not silenced by the baseline.
+        unmigrated = self.make({"mod/mod.h.md": retired})
+        self.assertEqual(
+            ["notation.retired-opener", "notation.retired-opener"],
+            [finding.rule for finding in check_package(unmigrated, baseline)],
+        )
 
 
 if __name__ == "__main__":

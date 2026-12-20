@@ -15,7 +15,7 @@ Only what your prompt names: the actual current definition and whole public item
 
 ## Mechanical inputs and checks
 
-The mechanical candidate tool is `check_bare.py`. Your prompt names its exact invocation and frozen output path: `python3 -I .agents/skills/quoll-design/scripts/check_bare.py <package> --review [--base <same-0.7.0-baseline>]`. Its bare-compound and bare-word findings are candidates only. Use `check_package.py` and direct `dependent_site_evidence` where the prompt names them for target identity, public exposure, and dependency context. Never guess which tool or command supplies the inventory, and never treat its diagnostics as the semantic verdict itself.
+The mechanical candidate tool is `check_bare.py`. Your prompt names its exact invocation and frozen output path: `python3 -I .agents/skills/quoll-design/scripts/check_bare.py <package> --review [--base <same-0.8.0-baseline>]`. Its bare-compound and bare-word findings are candidates only. Use `check_package.py` and direct `dependent_site_evidence` where the prompt names them for target identity, public exposure, and dependency context. Never guess which tool or command supplies the inventory, and never treat its diagnostics as the semantic verdict itself.
 
 ## Ledger and rechecks
 

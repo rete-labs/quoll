@@ -1,1 +1,3 @@
-modules = ["layout", "grammar"]
+[modules]
+layout = "layout"
+grammar = "grammar"

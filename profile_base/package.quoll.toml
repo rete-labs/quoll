@@ -1,4 +1,4 @@
 id = "pkg:quoll/quoll-lang.org/quoll/profile_base"
-edition = "0.7.0"
-description = "The minimum representation-neutral contracts for native profiles."
+edition = "0.8.0"
+description = "The minimum representation-neutral contracts for semantic packages and the representations they are written in."
 dependencies = []

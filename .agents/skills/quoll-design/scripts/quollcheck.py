@@ -1,4 +1,4 @@
-"""Structured and semantic checks for current Quoll 0.7.0 packages.
+"""Structured and semantic checks for current Quoll 0.8.0 packages.
 
 Baselines are same-edition trees used only for diff and decision-lifetime checks.
 """
@@ -14,10 +14,10 @@ import re
 import stat
 import subprocess
 import tomllib
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, NamedTuple
 
 
-CURRENT_EDITION = "0.7.0"
+CURRENT_EDITION = "0.8.0"
 LANGUAGE_PACKAGE_ID = "pkg:quoll/quoll-lang.org/quoll/language"
 EDITION_FINDING_RULES = {"manifest.edition", "workspace.edition"}
 EDITION_PRELUDE = {
@@ -74,6 +74,19 @@ class Finding:
 
 @dataclass
 class Item:
+    """One view item: its effective responsibility marker and its pair target.
+
+    ``direction`` is the marker the notation gives the item: ``defines``,
+    ``requires``, ``open``, or ``None`` for an unmarked item, which is
+    implementation-required in every view. ``opener`` keeps a ``defines:`` that
+    is read as the default because the file kind, view or self implementation
+    does not admit it. A retired ``implements:`` or ``ensures:`` line and a
+    retired pair opener leave no trace in either field. ``retired_pair`` marks
+    an item whose retired pair opener was stacked with a marker and so read as
+    nothing: the group reads as the marker alone, and the item is not held to
+    the pairing an unpaired body item owes.
+    """
+
     name: str
     statements: str = ""
     direction: str | None = None
@@ -81,6 +94,8 @@ class Item:
     line: int = 0
     end_line: int = 0
     view: str = ""
+    opener: str | None = None
+    retired_pair: bool = False
 
     @property
     def statement(self) -> str:
@@ -117,10 +132,15 @@ class SourceFile:
     items: list[Item] = field(default_factory=list)
     decisions: list[Decision] = field(default_factory=list)
     content: str = ""
+    metadata: dict | None = None
 
     @property
     def references(self) -> list[str]:
         return extract_refs(self.content or self.text)
+
+    @property
+    def target_map(self) -> dict | None:
+        return self.metadata if self.kind == "target map" else None
 
 
 @dataclass
@@ -129,7 +149,13 @@ class Module:
     name: str
     files: list[SourceFile] = field(default_factory=list)
     package_id: str = ""
+    location: str = ""
 
+    @property
+    def physical_path(self) -> str:
+        """Return the mapped package-relative directory, not semantic identity."""
+
+        return self.location
     def _first(self, *kinds: str) -> SourceFile | None:
         return next((source for source in self.files if source.kind in kinds), None)
 
@@ -148,6 +174,10 @@ class Module:
     @property
     def decisions(self) -> SourceFile | None:
         return self._first("decisions")
+
+    @property
+    def target_map(self) -> SourceFile | None:
+        return self._first("target map")
 
     @property
     def sources(self) -> list[SourceFile]:
@@ -222,6 +252,7 @@ class Package:
     provider_operations: list[ProviderOperation] = field(default_factory=list)
     provider_selections: dict[str, str] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
+    baseline: bool = False
     _parse_findings: list[Finding] = field(default_factory=list, repr=False)
 
     @property
@@ -231,6 +262,56 @@ class Package:
     @property
     def module_map(self) -> dict[str, Module]:
         return {module.path: module for module in self.modules}
+
+
+@dataclass(frozen=True)
+class NativeAttachment:
+    """One representation join on an item or active decision, never a semantic use."""
+
+    raw: str
+    locator: str
+    realization: str | None
+    projection: str | None
+    path: str
+    line: int
+    owner: str
+    enclosing: str | None = None
+
+    @property
+    def selection(self) -> str | None:
+        """Return the uniform target role; an absent context remains unresolved."""
+
+        selected = self.projection or {
+            "header": "interface",
+            "private header": "interface",
+            "body": "body",
+        }.get(self.enclosing)
+        return {"interface": "contract", "body": "implementation"}.get(selected)
+
+
+@dataclass(frozen=True)
+class NativeOccurrence:
+    """One opaque native occurrence awaiting a selected profile adapter."""
+
+    raw: str
+    locator: str
+    realization: str | None
+    projection: str | None
+    path: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True)
+class StructuralLocator:
+    """A resolved structural identity and selection, with no sight implication."""
+
+    raw: str
+    package_id: str
+    module_path: str
+    kind: str
+    interface_name: str | None = None
+    item_name: str | None = None
+    selection: str = "whole"
 
 
 @dataclass(frozen=True)
@@ -427,6 +508,10 @@ def _classify_file(path: str) -> str | None:
         return "modules"
     if top and name == "package.lock.quoll.toml":
         return "lock"
+    if name == "target-map.quoll.toml":
+        return "target map"
+    if name == "target-map.lock.quoll.toml":
+        return "target lock"
     if top and name == "workspace.decisions.md":
         return "workspace decisions"
     if name.endswith(".private.h.md"):
@@ -444,6 +529,27 @@ def _valid_module_path(path: str) -> bool:
     if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path:
         return False
     return all(segment not in {"", ".", ".."} for segment in path.split("/"))
+
+
+def _valid_logical_module_path(path: object) -> bool:
+    """Recognize a dotted non-root logical path independently of its directory."""
+
+    return (
+        isinstance(path, str)
+        and bool(path)
+        and path == path.strip()
+        and all(_SEMANTIC_IDENTIFIER.fullmatch(part) for part in path.split("."))
+    )
+
+
+def _logical_identity(path: str) -> str:
+    """Use the existing internal slash form for ancestry and stable identities."""
+
+    return path.replace(".", "/")
+
+
+def _logical_display(path: str) -> str:
+    return path.replace("/", ".")
 
 
 def _source_text(package: Package, path: str) -> str:
@@ -567,6 +673,52 @@ def _front_mapping_line(source: SourceFile, key: str) -> int:
     return 0
 
 
+def _front_keys(text: str) -> dict:
+    """Parse a file's front matter without diagnostics; malformed matter has no keys."""
+
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "+++":
+        return {}
+    closing = next(
+        (index for index in range(1, len(lines)) if lines[index].rstrip("\r\n") == "+++"),
+        None,
+    )
+    if closing is None:
+        return {}
+    try:
+        return tomllib.loads("".join(lines[1:closing]))
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def _front_key_line(source: SourceFile, key: str) -> int:
+    """Locate a top-level front-matter assignment by its decoded key."""
+
+    for number, line in enumerate(source.text.splitlines(), 1):
+        raw_key = _toml_assignment_key(line)
+        if raw_key is None:
+            continue
+        try:
+            parsed = tomllib.loads(line)
+        except tomllib.TOMLDecodeError:
+            continue
+        if key in parsed:
+            return number
+    return 0
+
+
+def _retired_key_detail(value: object) -> str:
+    if value == "self":
+        return (
+            "retired front-matter key; a header or private header declares self "
+            "implementation by naming its own interface in implements"
+        )
+    return (
+        "retired front-matter key with a value that never declared self "
+        "implementation; remove the key"
+    )
+
+
 def _validate_front(package: Package, source: SourceFile) -> None:
     if not source.front:
         return
@@ -574,11 +726,22 @@ def _validate_front(package: Package, source: SourceFile) -> None:
     if source.kind == "body":
         allowed.add("implements")
     elif source.kind in {"header", "private header"}:
-        allowed.update({"includes", "exposes", "module lead", "kind", "implementation"})
-        if source.kind == "header":
-            allowed.add("implements")
+        allowed.update({"includes", "exposes", "module lead", "kind", "implements"})
     for key, value in source.front.items():
-        if key not in allowed:
+        if key == "implementation":
+            # Retired notation: still read as what it will become, reported once.
+            if not package.baseline:
+                package._parse_findings.append(
+                    Finding(
+                        "notation.retired-key",
+                        "error",
+                        source.path,
+                        key,
+                        _retired_key_detail(value),
+                        _front_key_line(source, key),
+                    )
+                )
+        elif key not in allowed:
             package._parse_findings.append(
                 Finding("front.keys", "error", source.path, key, "key is not allowed in this file kind")
             )
@@ -591,10 +754,6 @@ def _validate_front(package: Package, source: SourceFile) -> None:
         elif key == "kind" and value not in {"consumer", "provider"}:
             package._parse_findings.append(
                 Finding("front.type", "error", source.path, key, "value must be consumer or provider")
-            )
-        elif key == "implementation" and value != "self":
-            package._parse_findings.append(
-                Finding("front.type", "error", source.path, key, "value must be self")
             )
         elif key == "prelude":
             if not isinstance(value, list) or any(not isinstance(name, str) for name in value):
@@ -696,13 +855,34 @@ def _validate_front(package: Package, source: SourceFile) -> None:
                             )
 
 
-def _opener(content: str) -> tuple[str | None, str | None] | None:
-    match = re.fullmatch(r"(ensures|requires|open):?", content.strip())
+class Opener(NamedTuple):
+    """One recognized opener line: its marker, its pair target and its retirement.
+
+    ``direction`` is ``defines``, ``requires`` or ``open`` for a current marker
+    and ``None`` for a pair opener or for a retired ``implements:``/``ensures:``
+    line, which reads as the default. ``impl`` is the pair target of
+    ``implements [x]:`` or of the retired ``impl [x]:``.
+    """
+
+    direction: str | None
+    impl: str | None
+    retired: bool
+
+
+def _opener(content: str) -> Opener | None:
+    text = content.strip()
+    match = re.fullmatch(r"(defines|requires|open):?", text)
     if match:
-        return match.group(1), None
-    match = re.fullmatch(r"impl\s+\[([^\]]+)\]:?", content.strip())
+        return Opener(match.group(1), None, False)
+    match = re.fullmatch(r"implements\s+\[([^\]]+)\]:?", text)
     if match:
-        return None, match.group(1)
+        return Opener(None, match.group(1), False)
+    match = re.fullmatch(r"(implements|ensures):?", text)
+    if match:
+        return Opener(None, None, True)
+    match = re.fullmatch(r"impl\s+\[([^\]]+)\]:?", text)
+    if match:
+        return Opener(None, match.group(1), True)
     return None
 
 
@@ -713,7 +893,26 @@ def _item_start(content: str) -> tuple[str, str]:
     return parts[0].strip(), parts[1].strip()
 
 
-def _parse_view(lines: list[str], start: int, end: int) -> list[Item]:
+def _parse_view(
+    lines: list[str],
+    start: int,
+    end: int,
+    *,
+    view: str = "",
+    default_defines: bool = False,
+    retired: list[tuple[int, str]] | None = None,
+) -> list[Item]:
+    """Parse one view block's items under the default and its marked exceptions.
+
+    ``default_defines`` marks a file in which ``defines:`` is retired notation: a
+    body, or an interface that declares self implementation. ``retired`` collects
+    every retired opener line as its number and text.
+
+    Nothing stacks. A retired pair opener stacked with a marker reads as the
+    marker alone, so an unmigrated stack yields its retired-opener errors and no
+    further finding; a current pair opener stacked with a marker keeps both.
+    """
+
     candidates = [
         (index, len(lines[index]) - len(lines[index].lstrip(" ")))
         for index in range(start, end)
@@ -729,6 +928,11 @@ def _parse_view(lines: list[str], start: int, end: int) -> list[Item]:
     pending_group = False
     direction: str | None = None
     impl: str | None = None
+    marker: str | None = None
+    dropped_pair = False
+    stack_marker = False
+    stack_pair = False
+    stack_retired_pair = False
 
     for index in range(start, end):
         raw = lines[index]
@@ -739,13 +943,32 @@ def _parse_view(lines: list[str], start: int, end: int) -> list[Item]:
         opening = _opener(content)
 
         if indent == base and opening:
-            new_direction, new_impl = opening
             if not grouped or not pending_group:
-                direction, impl = None, None
-            if new_direction is not None:
-                direction = new_direction
-            if new_impl is not None:
-                impl = new_impl
+                direction, impl, marker = None, None, None
+                dropped_pair = False
+                stack_marker = stack_pair = stack_retired_pair = False
+            if opening.direction is not None:
+                direction = opening.direction
+                marker = None
+                if opening.direction == "defines" and (
+                    default_defines or view not in {"", "Structure"}
+                ):
+                    # Read as the default: the line goes and its items stay unmarked.
+                    direction, marker = None, "defines"
+                stack_marker = True
+            if opening.impl is not None:
+                impl = opening.impl
+                if opening.retired:
+                    stack_retired_pair = True
+                else:
+                    stack_pair = True
+            if stack_marker and stack_retired_pair and not stack_pair:
+                impl = None
+                dropped_pair = True
+            if retired is not None and (
+                opening.retired or (opening.direction == "defines" and default_defines)
+            ):
+                retired.append((index + 1, content))
             grouped = True
             pending_group = True
             current = None
@@ -756,6 +979,8 @@ def _parse_view(lines: list[str], start: int, end: int) -> list[Item]:
             pending_group = False
             direction = None
             impl = None
+            marker = None
+            dropped_pair = False
             item_indent = base
             current = None
 
@@ -774,6 +999,8 @@ def _parse_view(lines: list[str], start: int, end: int) -> list[Item]:
                 impl=impl,
                 line=index + 1,
                 end_line=index + 1,
+                opener=marker,
+                retired_pair=dropped_pair,
             )
             items.append(current)
         elif current is not None and indent > item_indent:
@@ -810,7 +1037,7 @@ def _atx_heading(line: str) -> tuple[int, str] | None:
 
 
 def _view_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
-    """Return each first named section's first fence content bounds."""
+    """Return each admitted section's first fence content bounds in source order."""
 
     blocks: list[tuple[str, int, int]] = []
     fence: str | None = None
@@ -818,7 +1045,7 @@ def _view_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
     view_section: str | None = None
     section: str | None = None
     section_had_fence = False
-    seen_sections: set[str] = set()
+    seen_standard_sections: set[str] = set()
 
     for index, line in enumerate(lines):
         raw = line.rstrip("\r\n")
@@ -837,9 +1064,15 @@ def _view_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
             if level <= 2:
                 section = None
                 section_had_fence = False
-                if level == 2 and text in {"Structure", "Flow", "Rules"} and text not in seen_sections:
-                    section = text
-                    seen_sections.add(text)
+                if level == 2:
+                    if text in {"Structure", "Flow", "Rules"}:
+                        if text not in seen_standard_sections:
+                            section = text
+                            seen_standard_sections.add(text)
+                    else:
+                        # An unrecognized section is admitted only when a fence
+                        # actually arrives; arbitrary prose alone supplies no view.
+                        section = text
             continue
 
         marker = _fence_marker(raw)
@@ -855,24 +1088,119 @@ def _view_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
     return blocks
 
 
-def _parse_views(source: SourceFile, lines: list[str]) -> None:
-    blocks = _view_blocks(lines)
-    for piece in ("Structure", "Flow", "Rules"):
-        for view_piece, start, end in blocks:
-            if view_piece != piece:
-                continue
-            source.items.extend(
-                Item(
-                    name=item.name,
-                    statements=item.statements,
-                    direction=item.direction,
-                    impl=item.impl,
-                    line=item.line,
-                    end_line=item.end_line,
-                    view=piece,
-                )
-                for item in _parse_view(lines, start, end)
+def _retired_opener_detail(text: str) -> str:
+    if text.startswith("impl "):
+        return "retired pair opener; a pair group opens with `implements [interface]:`"
+    if text.startswith("defines"):
+        return (
+            "retired opener in a self interface or a body; remove the line and "
+            "leave its items unmarked"
+        )
+    return "retired opener; remove the line and leave its items unmarked"
+
+
+def _retired_opener_finding(source: SourceFile, number: int, text: str) -> Finding:
+    """Return the one finding a retired opener line yields, whatever its spelling."""
+
+    return Finding(
+        "notation.retired-opener",
+        "error",
+        source.path,
+        text.rstrip(":"),
+        f"line {number}: {_retired_opener_detail(text)}",
+        number,
+    )
+
+
+def _parse_views(package: Package, source: SourceFile, lines: list[str]) -> None:
+    default_defines = source.kind == "body" or source.front.get("implementation") == "self"
+    for view, start, end in _view_blocks(lines):
+        retired: list[tuple[int, str]] = []
+        parsed = _parse_view(
+            lines,
+            start,
+            end,
+            view=view,
+            default_defines=default_defines,
+            retired=retired,
+        )
+        standard = view in {"Structure", "Flow", "Rules"}
+        source.items.extend(
+            Item(
+                name=item.name,
+                statements=item.statements,
+                direction=item.direction if standard else None,
+                impl=item.impl if standard else None,
+                line=item.line,
+                end_line=item.end_line,
+                view=view,
+                opener=item.opener,
+                retired_pair=item.retired_pair if standard else False,
             )
+            for item in parsed
+        )
+        if package.baseline:
+            continue
+        for number, text in retired:
+            package._parse_findings.append(_retired_opener_finding(source, number, text))
+
+
+def _self_implemented_paths(package: Package) -> set[str]:
+    """Return the paths of the interfaces that declare self implementation.
+
+    An entry of a header's or private header's ``implements`` that resolves to
+    the declaring interface declares it, and so does the retired
+    ``implementation`` key, which is still read as what it will become. The
+    front relations are resolved as the semantic check resolves them, so every
+    tool that asks sees the interfaces the checker sees.
+    """
+
+    checker = _SemanticChecker(package, ())
+    checker._resolve_implements()
+    return {interface.source.path for interface in checker.model.self_implemented}
+
+
+def self_implemented_paths(root: str | os.PathLike[str] | Package) -> set[str]:
+    """Return a package's self-implementing interface paths for the structural tools."""
+
+    package = root if isinstance(root, Package) else load_package(root)
+    return _self_implemented_paths(package)
+
+
+def _retire_self_defines(package: Package) -> None:
+    """Read a self interface's ``defines:`` group as retired notation.
+
+    A self interface has no ``defines:``. The retired key's spelling is known
+    while the views are parsed; an interface that declares self implementation
+    by ``implements`` is known only once its front relations resolve, so its
+    ``defines:`` opener lines are reported here, once per line in every view,
+    and their items are read as the default, as the parse would have read them.
+    """
+
+    candidates: dict[str, tuple[SourceFile, list[tuple[int, str]]]] = {}
+    for module in package.modules:
+        for source in module.files:
+            if source.kind not in {"header", "private header"} or source.front.get("implementation") == "self":
+                continue
+            lines = source.content.splitlines(keepends=True)
+            retired: list[tuple[int, str]] = []
+            for view, start, end in _view_blocks(lines):
+                _parse_view(lines, start, end, view=view, default_defines=True, retired=retired)
+            if retired:
+                candidates[source.path] = (source, retired)
+    if not candidates:
+        return
+    for path in _self_implemented_paths(package):
+        candidate = candidates.get(path)
+        if candidate is None:
+            continue
+        source, retired = candidate
+        if not package.baseline:
+            for number, text in retired:
+                package._parse_findings.append(_retired_opener_finding(source, number, text))
+        for item in source.items:
+            if item.view == "Structure" and item.direction == "defines":
+                item.direction, item.opener = None, "defines"
 
 
 _ONE_LINE_POINTER_STUB = re.compile(
@@ -941,6 +1269,14 @@ def _parse_decisions(source: SourceFile, lines: list[str]) -> None:
 
 
 def _parse_source(package: Package, source: SourceFile) -> None:
+    if source.kind == "target map":
+        try:
+            source.metadata = tomllib.loads(source.text)
+        except tomllib.TOMLDecodeError as error:
+            package._parse_findings.append(
+                Finding("toml.syntax", "error", source.path, source.path, str(error), _toml_line(error))
+            )
+        return
     lines = source.text.splitlines(keepends=True)
     lines = _parse_front(package, source, lines)
     _validate_front(package, source)
@@ -948,23 +1284,24 @@ def _parse_source(package: Package, source: SourceFile) -> None:
     if source.kind in {"decisions", "workspace decisions"}:
         _parse_decisions(source, lines)
     elif source.kind in {"header", "private header", "body"}:
-        _parse_views(source, lines)
+        _parse_views(package, source, lines)
 
 
-def _add_module(package: Package, path: str, name: str) -> Module:
-    module = Module(path=path, name=name, package_id=package.id)
-    directory = package.root / path if path else package.root
+def _add_module(package: Package, path: str, name: str, location: str | None = None) -> Module:
+    location = path if location is None else location
+    module = Module(path=path, name=name, package_id=package.id, location=location)
+    directory = package.root / location if location else package.root
     try:
         entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
     except OSError as error:
         package._parse_findings.append(
-            Finding("module.read", "error", path, path or ".", str(error))
+            Finding("module.read", "error", location, location or ".", str(error))
         )
         entries = []
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_file():
             continue
-        relative = f"{path}/{entry.name}" if path else entry.name
+        relative = f"{location}/{entry.name}" if location else entry.name
         kind = _classify_file(relative)
         if kind is None:
             continue
@@ -984,24 +1321,27 @@ def _baseline_copy_root(package: Package, candidate: Path) -> bool:
     """Recognize a nested copy of the baseline package, not another package."""
 
     try:
-        return all(
-            (package.root / filename).read_bytes() == (candidate / filename).read_bytes()
-            for filename in ("package.quoll.toml", "modules.quoll.toml")
-        )
+        for filename in ("package.quoll.toml", "modules.quoll.toml"):
+            left = (package.root / filename).read_bytes() if (package.root / filename).is_file() else None
+            right = (candidate / filename).read_bytes() if (candidate / filename).is_file() else None
+            if left != right:
+                return False
+        return True
     except OSError:
         return False
 
 
-def _discover_modules(package: Package, member_paths: list[str], baseline: bool = False) -> None:
-    _add_module(package, "", package.name)
-    for path in member_paths:
-        if path == "":
+def _discover_modules(package: Package, member_paths: dict[str, str], baseline: bool = False) -> None:
+    _add_module(package, "", package.name, "")
+    for logical, location in member_paths.items():
+        path = _logical_identity(logical)
+        if not path:
             continue
-        _add_module(package, path, path.rsplit("/", 1)[-1])
+        _add_module(package, path, path.rsplit("/", 1)[-1], location)
 
-    # Source outside a listed module is still parsed and checked: placing it in
+    # Source outside a mapped module is still parsed and checked: placing it in
     # a synthetic module keeps a bad reference from disappearing with the
-    # placement error itself.
+    # placement error itself. Physical ancestors acquire no semantic identity.
     loaded = {source.path for source in package.files}
     unlisted: dict[str, list[str]] = {}
     workspace_roots = set()
@@ -1033,7 +1373,12 @@ def _discover_modules(package: Package, member_paths: list[str], baseline: bool 
                 continue
             unlisted.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", []).append(path)
     for module_path, paths in sorted(unlisted.items()):
-        module = Module(path=module_path, name=module_path.rsplit("/", 1)[-1], package_id=package.id)
+        module = Module(
+            path=module_path,
+            name=module_path.rsplit("/", 1)[-1],
+            package_id=package.id,
+            location=module_path,
+        )
         for path in paths:
             package._parse_findings.append(
                 Finding(
@@ -1041,7 +1386,7 @@ def _discover_modules(package: Package, member_paths: list[str], baseline: bool 
                     "error",
                     path,
                     path,
-                    "source file is outside every listed module directory",
+                    "source file is outside every mapped module directory",
                 )
             )
             source = SourceFile(
@@ -1060,9 +1405,15 @@ def _error(findings: list[Finding], rule: str, path: str, subject: str, detail: 
 
 
 def _exact_keys(
-    findings: list[Finding], data: dict, expected: set[str], path: str, subject: str
+    findings: list[Finding],
+    data: dict,
+    expected: set[str],
+    path: str,
+    subject: str,
+    optional: set[str] | None = None,
 ) -> None:
-    for key in sorted(expected - set(data)):
+    optional = optional or set()
+    for key in sorted(expected - set(data) - optional):
         _error(findings, f"{subject}.keys", path, key, "required key is missing")
     for key in sorted(set(data) - expected):
         _error(findings, f"{subject}.keys", path, key, "key is not allowed")
@@ -1072,12 +1423,206 @@ def _string_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
+def _valid_native_identity(value: object) -> bool:
+    """Check an unversioned native PURL's type and path/name shape only."""
+
+    if not isinstance(value, str) or value != value.strip() or any(character.isspace() for character in value):
+        return False
+    if any(character in value for character in "@?#\\"):
+        return False
+    match = re.fullmatch(r"pkg:([a-z][a-z0-9.+-]*)/(.+)", value)
+    if match is None:
+        return False
+    segments = match.group(2).split("/")
+    return all(segments) and bool(segments[-1])
+
+
+def _valid_native_path(value: object) -> bool:
+    return value == "." or _valid_module_path(value)
+
+
+def _toml_key_path(raw: str) -> tuple[str, ...] | None:
+    """Decode one bare/quoted/dotted TOML key with the standard parser."""
+
+    try:
+        parsed = tomllib.loads(f"{raw} = 0")
+    except tomllib.TOMLDecodeError:
+        return None
+    path: list[str] = []
+    current = parsed
+    while True:
+        if len(current) != 1:
+            return None
+        key, value = next(iter(current.items()))
+        path.append(key)
+        if isinstance(value, dict) and value:
+            current = value
+            continue
+        return tuple(path)
+
+
+def _toml_without_noncode(source: str) -> str:
+    """Mask TOML comments and multiline string data while retaining quoted keys."""
+
+    characters = list(source)
+    index = 0
+    mode = "code"
+
+    def mask(position: int) -> None:
+        if characters[position] != "\n":
+            characters[position] = " "
+
+    while index < len(source):
+        character = source[index]
+        if mode == "comment":
+            if character == "\n":
+                mode = "code"
+            else:
+                mask(index)
+            index += 1
+            continue
+        if mode in {"multiline-basic", "multiline-literal"}:
+            delimiter = '"""' if mode == "multiline-basic" else "'''"
+            if mode == "multiline-basic" and character == "\\":
+                mask(index)
+                if index + 1 < len(source):
+                    mask(index + 1)
+                index += 2
+                continue
+            if source.startswith(delimiter, index):
+                for position in range(index, index + 3):
+                    mask(position)
+                index += 3
+                mode = "code"
+                continue
+            mask(index)
+            index += 1
+            continue
+        if mode in {"basic", "literal"}:
+            if mode == "basic" and character == "\\" and index + 1 < len(source):
+                index += 2
+                continue
+            if character == "\n":
+                mode = "code"
+            elif (mode == "basic" and character == '"') or (mode == "literal" and character == "'"):
+                mode = "code"
+            index += 1
+            continue
+        if character == "#":
+            mask(index)
+            mode = "comment"
+            index += 1
+            continue
+        if source.startswith('"""', index) or source.startswith("'''", index):
+            delimiter = source[index : index + 3]
+            for position in range(index, index + 3):
+                mask(position)
+            mode = "multiline-basic" if delimiter == '"""' else "multiline-literal"
+            index += 3
+            continue
+        if character == '"':
+            mode = "basic"
+        elif character == "'":
+            mode = "literal"
+        index += 1
+    return "".join(characters)
+
+
+def _noninline_realization_form(source: str) -> bool:
+    """Reject dotted assignments and every quoted/unquoted nested-table variant."""
+
+    source = _toml_without_noncode(source)
+    table: tuple[str, ...] = ()
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[["):
+            closing = stripped.rfind("]]")
+            if closing >= 2:
+                table = _toml_key_path(stripped[2:closing]) or ()
+                if table and table[0] == "realizations" and table != ("realizations",):
+                    return True
+                continue
+        if stripped.startswith("["):
+            closing = stripped.rfind("]")
+            if closing >= 1:
+                table = _toml_key_path(stripped[1:closing]) or ()
+                if table and table[0] == "realizations" and table != ("realizations",):
+                    return True
+                continue
+        raw_key = _toml_assignment_key(line)
+        if raw_key is None:
+            continue
+        key = _toml_key_path(raw_key.strip())
+        if not key:
+            continue
+        path = (*table, *key)
+        if not path or path[0] != "realizations":
+            continue
+        if path == ("realizations",):
+            return True
+        if table == ("realizations",) and len(key) == 1:
+            value = line[len(raw_key) + 1 :].strip()
+            if value.startswith("{"):
+                continue
+        if path and path[0] == "realizations":
+            return True
+    return False
+
+
+def _validate_realizations(package: Package, findings: list[Finding]) -> None:
+    path = "package.quoll.toml"
+    data = package.manifest or {}
+    if "realizations" not in data:
+        return
+    realizations = data["realizations"]
+    if not isinstance(realizations, dict):
+        _error(findings, "manifest.type", path, "realizations", "value must be a table of named inline compositions")
+        return
+    try:
+        source = (package.root / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        source = ""
+    if _noninline_realization_form(source):
+        _error(findings, "manifest.realizations", path, "realizations", "each realization value must be one inline composition, not dotted keys or nested tables")
+    for alias, composition in realizations.items():
+        subject = f"realizations.{alias}"
+        if not _SEMANTIC_IDENTIFIER.fullmatch(alias):
+            _error(findings, "manifest.realization-alias", path, str(alias), "realization alias is not a lowercase ASCII identifier")
+        if not isinstance(composition, dict):
+            _error(findings, "manifest.type", path, subject, "value must be an inline table with root and members")
+            continue
+        _exact_keys(findings, composition, {"root", "members"}, path, subject)
+        if not _valid_native_identity(composition.get("root")):
+            _error(findings, "manifest.realization", path, f"{subject}.root", "root must be one unversioned native Package URL")
+        members = composition.get("members")
+        if not isinstance(members, list) or not members or any(not isinstance(member, dict) for member in members):
+            _error(findings, "manifest.realization", path, f"{subject}.members", "members must be a nonempty array of inline tables")
+            continue
+        for index, member in enumerate(members):
+            member_subject = f"{subject}.members[{index}]"
+            _exact_keys(findings, member, {"native", "profile", "path"}, path, member_subject)
+            if not _valid_native_identity(member.get("native")):
+                _error(findings, "manifest.realization", path, f"{member_subject}.native", "native must be one unversioned native Package URL")
+            profile = member.get("profile")
+            if not isinstance(profile, str) or not profile or profile != profile.strip():
+                _error(findings, "manifest.realization", path, f"{member_subject}.profile", "profile must be one nonempty trimmed string")
+            if not _valid_native_path(member.get("path")):
+                _error(findings, "manifest.realization", path, f"{member_subject}.path", "path must be '.' or a canonical package-relative native directory")
+
+
 def _validate_manifest(package: Package, findings: list[Finding]) -> None:
     path = "package.quoll.toml"
     data = package.manifest
     if data is None:
         return
-    _exact_keys(findings, data, {"id", "edition", "description", "dependencies"}, path, "manifest")
+    _exact_keys(
+        findings,
+        data,
+        {"id", "edition", "description", "dependencies", "realizations"},
+        path,
+        "manifest",
+        optional={"realizations"},
+    )
     for key in ("id", "edition", "description"):
         if key in data and not isinstance(data[key], str):
             _error(findings, "manifest.type", path, key, "value must be a string")
@@ -1115,6 +1660,7 @@ def _validate_manifest(package: Package, findings: list[Finding]) -> None:
         else:
             seen[selector.series] = selector
     package.dependencies = selectors
+    _validate_realizations(package, findings)
 
 
 def _validate_membership(package: Package, findings: list[Finding]) -> None:
@@ -1124,17 +1670,419 @@ def _validate_membership(package: Package, findings: list[Finding]) -> None:
         return
     _exact_keys(findings, data, {"modules"}, path, "modules")
     modules = data.get("modules")
-    if not _string_list(modules):
-        _error(findings, "modules.type", path, "modules", "value must be a list of paths")
+    if not isinstance(modules, dict):
+        _error(findings, "modules.type", path, "modules", "value must be a logical-path to physical-directory table")
         return
-    seen: set[str] = set()
-    for index, member in enumerate(modules):
-        subject = f"modules[{index}]"
-        if not _valid_module_path(member):
-            _error(findings, "modules.path", path, subject, "path must be canonical and package-relative")
-        if member in seen:
-            _error(findings, "modules.duplicate", path, subject, "module path is listed more than once")
-        seen.add(member)
+    seen_locations: dict[str, str] = {}
+    for logical, location in modules.items():
+        subject = f"modules.{logical}"
+        if not _valid_logical_module_path(logical):
+            _error(findings, "modules.path", path, subject, "logical path must be nonempty, dotted lowercase identifiers")
+        if not isinstance(location, str) or not _valid_module_path(location):
+            _error(findings, "modules.path", path, subject, "physical directory must be canonical and package-relative")
+            continue
+        if location in seen_locations:
+            _error(findings, "modules.duplicate", path, subject, f"physical directory is already mapped by {seen_locations[location]}")
+        else:
+            seen_locations[location] = logical
+
+
+_PROJECTIONS = {"interface", "body"}
+_NATIVE_ATTACHMENT_RE = re.compile(r"#n(?:\(([^()]*)\))?=([^\s]+)$")
+_NATIVE_OCCURRENCE_RE = re.compile(r"n(?:\(([^()]*)\))?:(.*)$", re.DOTALL)
+
+
+def _native_marker(value: str) -> bool:
+    return value.startswith("n:") or value.startswith("n(")
+
+
+def _split_native_projection(value: str) -> tuple[str, str | None]:
+    if not isinstance(value, str) or not value or value != value.strip() or any(character in value for character in "\r\n"):
+        raise ValueError("native locator must be one nonempty trimmed string")
+    if "@" not in value:
+        return value, None
+    base, selector = value.rsplit("@", 1)
+    # Scoped or otherwise opaque profile paths containing slashes are not
+    # mistaken for the two profile-neutral terminal projections.
+    if "/" in selector or "\\" in selector:
+        return value, None
+    if not base or selector not in _PROJECTIONS:
+        raise ValueError(f"unknown native structural selector @{selector}; only @interface and @body are supported")
+    if re.search(r"@(?:interface|body)$", base):
+        raise ValueError("native locator admits exactly one terminal @interface or @body projection")
+    return base, selector
+
+
+def _validate_native_target(value: str) -> None:
+    """Keep a native write target inside its module without parsing its profile grammar."""
+
+    base, _projection = _split_native_projection(value)
+    if base.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", base):
+        raise ValueError("native target must be module-relative, not absolute")
+    depth = 0
+    for segment in base.replace("\\", "/").split("/"):
+        if segment in {"", "."}:
+            continue
+        if segment == "..":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("native target must not escape its module through a parent segment")
+        else:
+            depth += 1
+
+
+def parse_native_attachment(
+    raw: str,
+    *,
+    path: str = "",
+    line: int = 0,
+    owner: str = "",
+    enclosing: str | None = None,
+) -> NativeAttachment:
+    match = _NATIVE_ATTACHMENT_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError("attachment must be #n=<ref> or #n(<realization>)=<ref>")
+    alias, locator = match.groups()
+    if alias is not None and not _SEMANTIC_IDENTIFIER.fullmatch(alias):
+        raise ValueError("realization alias is not a lowercase ASCII identifier")
+    _base, projection = _split_native_projection(locator)
+    return NativeAttachment(raw, locator, alias, projection, path, line, owner, enclosing)
+
+
+def parse_native_occurrence(
+    raw: str,
+    *,
+    path: str = "",
+    line: int = 0,
+) -> NativeOccurrence:
+    match = _NATIVE_OCCURRENCE_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError("native occurrence must be [n:<ref>] or [n(<realization>):<ref>]")
+    alias, locator = match.groups()
+    if alias is not None and not _SEMANTIC_IDENTIFIER.fullmatch(alias):
+        raise ValueError("realization alias is not a lowercase ASCII identifier")
+    if not locator:
+        raise ValueError("native occurrence locator is empty")
+    _base, projection = _split_native_projection(locator)
+    return NativeOccurrence(raw, locator, alias, projection, path, line)
+
+
+def extract_native_occurrences(text: str, *, path: str = "", line_offset: int = 0) -> list[NativeOccurrence]:
+    """Extract native occurrences without admitting them to semantic resolution."""
+
+    masked = _mask_literals(text)
+    result: list[NativeOccurrence] = []
+    for match in re.finditer(r"\[([^\[\]\n]+)\](?!\()", masked):
+        value = match.group(1).strip()
+        if not _native_marker(value):
+            continue
+        line = line_offset + masked.count("\n", 0, match.start()) + 1
+        try:
+            result.append(parse_native_occurrence(value, path=path, line=line))
+        except ValueError:
+            # Structural validation reports the malformed reserved marker.
+            continue
+    return result
+
+
+def _active_regions(source: SourceFile) -> list[tuple[str, int]]:
+    if source.kind not in {"decisions", "workspace decisions"}:
+        return [(source.content, 0)]
+    lines = source.content.splitlines(keepends=True)
+    return [
+        ("".join(lines[decision.line - 1 : decision.end_line]), decision.line - 1)
+        for decision in source.decisions
+        if decision.active
+    ]
+
+
+def _attachment_tokens(source: SourceFile) -> list[tuple[str, int, str]]:
+    owners: dict[int, str] = {
+        item.end_line: item.name
+        for item in source.items
+    }
+    owners.update({
+        decision.end_line: decision.id
+        for decision in source.decisions
+        if decision.active
+    })
+    lines = source.content.splitlines()
+    result: list[tuple[str, int, str]] = []
+    for line, owner in owners.items():
+        if not 1 <= line <= len(lines):
+            continue
+        raw = lines[line - 1].rstrip("\r\n")
+        match = re.search(r"(?:^| )((?:#\S+)(?: #\S+)*)[ \t]*$", raw)
+        if match is None:
+            continue
+        for token in match.group(1).split():
+            if token == "#n" or token.startswith(("#n=", "#n(")):
+                result.append((token, line, owner))
+    return result
+
+
+def native_attachments(source: SourceFile) -> list[NativeAttachment]:
+    result: list[NativeAttachment] = []
+    for token, line, owner in _attachment_tokens(source):
+        try:
+            result.append(parse_native_attachment(token, path=source.path, line=line, owner=owner, enclosing=source.kind))
+        except ValueError:
+            continue
+    return result
+
+
+def _validate_native_forms(package: Package, findings: list[Finding]) -> None:
+    manifest = package.manifest or {}
+    realizations = manifest.get("realizations", {})
+    aliases = set(realizations) if isinstance(realizations, dict) else set()
+    for source in package.files:
+        if source.kind not in {"header", "private header", "body", "decisions", "workspace decisions"}:
+            continue
+        for token, line, owner in _attachment_tokens(source):
+            try:
+                attachment = parse_native_attachment(token, path=source.path, line=line, owner=owner)
+            except ValueError as error:
+                findings.append(Finding("native.attachment", "error", source.path, token, str(error), line))
+                continue
+            if attachment.realization is not None and attachment.realization not in aliases:
+                findings.append(Finding("native.alias", "error", source.path, attachment.realization, "realization alias is not declared in package.quoll.toml", line))
+        for text, offset in _active_regions(source):
+            masked = _mask_literals(text)
+            for match in re.finditer(r"\[([^\[\]\n]+)\](?!\()", masked):
+                value = match.group(1).strip()
+                if not _native_marker(value):
+                    continue
+                line = offset + masked.count("\n", 0, match.start()) + 1
+                try:
+                    occurrence = parse_native_occurrence(value, path=source.path, line=line)
+                except ValueError as error:
+                    findings.append(Finding("native.occurrence", "error", source.path, value, str(error), line))
+                    continue
+                if occurrence.realization is not None and occurrence.realization not in aliases:
+                    findings.append(Finding("native.alias", "error", source.path, occurrence.realization, "realization alias is not declared in package.quoll.toml", line))
+
+
+def parse_structural_locator(package: Package, value: str) -> StructuralLocator:
+    """Resolve a fully qualified structural designation without public sight."""
+
+    if not isinstance(value, str) or not value or value != value.strip() or any(character in value for character in "[]\r\n"):
+        raise ValueError("structural source must be one nonempty trimmed locator")
+    if value.count("@") > 1:
+        raise ValueError("structural source admits at most one @interface or @body selector")
+    if "@" in value:
+        base, selected = value.split("@", 1)
+        selected_parts = selected.split(".", 1)
+        projection = selected_parts[0]
+        item_name = selected_parts[1] if len(selected_parts) == 2 else None
+        if projection not in _PROJECTIONS or item_name == "":
+            raise ValueError(f"unknown structural selector @{projection}; only @interface and @body are supported")
+    else:
+        base, projection, item_name = value, None, None
+    prefix = package.name + "."
+    if base == package.name:
+        remainder = ""
+    elif base.startswith(prefix):
+        remainder = base[len(prefix) :]
+    else:
+        raise ValueError(f"structural source must be fully qualified with package name {package.name}")
+    if remainder and any(not part or part != part.strip() for part in remainder.split(".")):
+        raise ValueError("structural source has an empty or untrimmed path segment")
+    modules = package.module_map
+
+    def selected_item(source: SourceFile, name: str | None) -> None:
+        if name is None:
+            return
+        matches = [item for item in source.items if item.name == name]
+        if len(matches) != 1:
+            raise ValueError("structural source item is missing or ambiguous")
+
+    if projection is not None:
+        module_path = _logical_identity(remainder)
+        module = modules.get(module_path)
+        if module is None:
+            raise ValueError("structural source module is not declared")
+        if projection == "body":
+            sources = [candidate for candidate in module.files if candidate.kind == "body"]
+            kind = "body"
+            interface_name = None
+            selection = "implementation"
+        else:
+            sources = [
+                candidate
+                for candidate in module.files
+                if candidate.kind == "header" and _semantic_stem(candidate) == module.name
+            ]
+            kind = "interface"
+            interface_name = module.name
+            selection = "contract"
+        if len(sources) != 1:
+            raise ValueError(f"structural source {projection} artifact is missing or ambiguous")
+        source = sources[0]
+        selected_item(source, item_name)
+        return StructuralLocator(
+            value, package.id, module_path, kind, interface_name, item_name, selection
+        )
+
+    candidates: list[StructuralLocator] = []
+    failures: list[ValueError] = []
+    module_path = _logical_identity(remainder)
+    if module_path in modules:
+        candidates.append(StructuralLocator(value, package.id, module_path, "module"))
+
+    for module in package.modules:
+        logical = _logical_display(module.path)
+        if not logical:
+            tail = remainder.split(".") if remainder else []
+        elif remainder.startswith(logical + "."):
+            tail = remainder[len(logical) + 1 :].split(".")
+        else:
+            continue
+        if len(tail) not in {1, 2} or tail[0] == "default":
+            continue
+        interface_name = tail[0]
+        sources = [
+            candidate
+            for candidate in module.files
+            if candidate.kind in {"header", "private header"}
+            and _semantic_stem(candidate) == interface_name
+        ]
+        if len(sources) != 1:
+            if sources:
+                failures.append(ValueError("structural source interface is ambiguous"))
+            continue
+        continued_item = tail[1] if len(tail) == 2 else None
+        try:
+            selected_item(sources[0], continued_item)
+        except ValueError as error:
+            failures.append(error)
+            continue
+        candidates.append(
+            StructuralLocator(
+                value, package.id, module.path, "interface", interface_name, continued_item
+            )
+        )
+    unique = list(dict.fromkeys(candidates))
+    if failures:
+        # A successful interpretation never suppresses another matching
+        # interpretation whose selected item or interface is not established.
+        raise failures[0]
+    if len(unique) == 1:
+        return unique[0]
+    if len(unique) > 1:
+        raise ValueError("structural source target is ambiguous")
+    raise ValueError("structural source does not identify a declared module or provided interface")
+
+
+def _binding_candidates(package: Package, module: Module, entry: dict) -> list[tuple[str, str]]:
+    manifest = package.manifest or {}
+    realizations = manifest.get("realizations", {})
+    if not isinstance(realizations, dict):
+        return []
+    selected_alias = entry.get("realization")
+    selected_member = entry.get("member")
+    result: list[tuple[str, str]] = []
+    for alias, composition in realizations.items():
+        if selected_alias is not None and alias != selected_alias:
+            continue
+        if not isinstance(composition, dict) or not isinstance(composition.get("members"), list):
+            continue
+        for member in composition.get("members", []):
+            if not isinstance(member, dict):
+                continue
+            native = member.get("native")
+            if selected_member is not None and native != selected_member:
+                continue
+            if selected_member is None:
+                location = member.get("path")
+                if location != "." and (
+                    not isinstance(location, str)
+                    or not (module.location == location or module.location.startswith(location + "/"))
+                ):
+                    continue
+            if isinstance(native, str):
+                result.append((alias, native))
+    return result
+
+
+def _validate_target_map(package: Package, module: Module, source: SourceFile, findings: list[Finding]) -> None:
+    data = source.metadata
+    if data is None:
+        return
+    _exact_keys(findings, data, {"mappings"}, source.path, "target-map")
+    mappings = data.get("mappings")
+    if not isinstance(mappings, list) or any(not isinstance(entry, dict) for entry in mappings):
+        _error(findings, "target-map.type", source.path, "mappings", "value must be an array of tables")
+        return
+    manifest = package.manifest or {}
+    realizations = manifest.get("realizations", {})
+    aliases = set(realizations) if isinstance(realizations, dict) else set()
+    native_members = {
+        member.get("native")
+        for composition in realizations.values()
+        if isinstance(composition, dict) and isinstance(composition.get("members"), list)
+        for member in composition["members"]
+        if isinstance(member, dict) and isinstance(member.get("native"), str)
+    } if isinstance(realizations, dict) else set()
+    seen_ids: set[str] = set()
+    for index, entry in enumerate(mappings):
+        subject = f"mappings[{index}]"
+        _exact_keys(
+            findings,
+            entry,
+            {"id", "sources", "targets", "realization", "member"},
+            source.path,
+            subject,
+            optional={"realization", "member"},
+        )
+        identifier = entry.get("id")
+        if not isinstance(identifier, str) or not identifier or identifier != identifier.strip():
+            _error(findings, "target-map.id", source.path, f"{subject}.id", "id must be one nonempty trimmed module-local string")
+        elif identifier in seen_ids:
+            _error(findings, "target-map.id", source.path, identifier, "mapping id is not unique within this module")
+        else:
+            seen_ids.add(identifier)
+        for key in ("sources", "targets"):
+            values = entry.get(key)
+            if not _string_list(values) or not values or any(not value or value != value.strip() for value in values):
+                _error(findings, "target-map.type", source.path, f"{subject}.{key}", f"{key} must be a nonempty array of nonempty trimmed strings")
+        for raw in entry.get("sources", []) if _string_list(entry.get("sources")) else []:
+            try:
+                parse_structural_locator(package, raw)
+            except ValueError as error:
+                _error(findings, "target-map.source", source.path, raw, str(error))
+        for raw in entry.get("targets", []) if _string_list(entry.get("targets")) else []:
+            try:
+                _validate_native_target(raw)
+            except ValueError as error:
+                _error(findings, "target-map.target", source.path, raw, str(error))
+        alias = entry.get("realization")
+        member = entry.get("member")
+        invalid_binding = False
+        if alias is not None and (not isinstance(alias, str) or alias not in aliases):
+            _error(findings, "target-map.binding", source.path, f"{subject}.realization", "realization alias is not declared in package.quoll.toml")
+            invalid_binding = True
+        if member is not None and (not isinstance(member, str) or member not in native_members):
+            _error(findings, "target-map.binding", source.path, f"{subject}.member", "native member is not declared in package.quoll.toml")
+            invalid_binding = True
+        if invalid_binding:
+            continue
+        candidates = _binding_candidates(package, module, entry)
+        if alias is not None and member is not None and len(candidates) != 1:
+            _error(findings, "target-map.binding", source.path, identifier if isinstance(identifier, str) else subject, "realization and member do not form one declared composition")
+        elif len(candidates) > 1:
+            choices = ", ".join(f"{name}:{native}" for name, native in candidates)
+            findings.append(Finding("target-map.binding", "review", source.path, identifier if isinstance(identifier, str) else subject, f"optional binding inference is ambiguous; operation evidence must select among {choices}"))
+        elif not candidates:
+            findings.append(Finding("target-map.binding", "review", source.path, identifier if isinstance(identifier, str) else subject, "optional binding inference is unresolved; operation evidence must supply the realization and native member"))
+
+
+def _validate_target_maps(package: Package, findings: list[Finding]) -> None:
+    for module in package.modules:
+        for source in module.files:
+            if source.kind == "target map":
+                _validate_target_map(package, module, source, findings)
+            elif source.kind == "target lock":
+                _error(findings, "target-map.lock", source.path, source.path, "0.8.0 has no target-map.lock.quoll.toml or persistent realization evidence registry")
 
 
 def parse_locator(value: str) -> Locator:
@@ -1256,7 +2204,7 @@ def _validate_workspace(package: Package, findings: list[Finding]) -> None:
     if "edition" in data and not isinstance(edition, str):
         _error(findings, "workspace.type", path, "edition", "value must be a string")
     if edition != CURRENT_EDITION:
-        _error(findings, "workspace.edition", path, "edition", "every current and baseline workspace requires exactly 0.7.0")
+        _error(findings, "workspace.edition", path, "edition", "every current and baseline workspace requires exactly 0.8.0")
     packages = data.get("packages")
     if not _string_list(packages):
         _error(findings, "workspace.type", path, "packages", "value must be a list of workspace-relative paths")
@@ -1280,7 +2228,6 @@ def validate_structured(package: Package) -> list[Finding]:
         return _sorted_findings(findings)
     for filename, rule in (
         ("package.quoll.toml", "manifest.required"),
-        ("modules.quoll.toml", "modules.required"),
         ("package.lock.quoll.toml", "lock.required"),
     ):
         if not (package.root / filename).is_file():
@@ -1288,6 +2235,8 @@ def validate_structured(package: Package) -> list[Finding]:
     _validate_manifest(package, findings)
     _validate_membership(package, findings)
     _validate_lock(package, findings)
+    _validate_native_forms(package, findings)
+    _validate_target_maps(package, findings)
     if package.workspace is not None:
         _validate_workspace(package, findings)
     return _sorted_findings(findings)
@@ -1323,7 +2272,7 @@ def _load_related_decisions(package: Package) -> None:
                     "error",
                     str(manifest_path),
                     "edition",
-                    "related workspace decisions require workspace edition 0.7.0 before front parsing",
+                    "related workspace decisions require workspace edition 0.8.0 before front parsing",
                 )
             )
             return
@@ -1359,11 +2308,11 @@ def _edition_role_valid(package: Package, baseline: bool, workspace_only: bool) 
     rule = "workspace.edition" if workspace_only else "manifest.edition"
     role = "baseline" if baseline else "current"
     if not isinstance(edition, str):
-        detail = f"a quoted edition 0.7.0 is required for every {role} package or workspace"
+        detail = f"a quoted edition 0.8.0 is required for every {role} package or workspace"
     elif not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", edition):
-        detail = f"edition is malformed; every {role} package or workspace requires exactly 0.7.0"
+        detail = f"edition is malformed; every {role} package or workspace requires exactly 0.8.0"
     else:
-        detail = f"unsupported {role} edition {edition}; only 0.7.0 is supported"
+        detail = f"unsupported {role} edition {edition}; only 0.8.0 is supported"
     package._parse_findings.append(
         Finding(rule, "error", path, "edition", detail)
     )
@@ -1371,10 +2320,10 @@ def _edition_role_valid(package: Package, baseline: bool, workspace_only: bool) 
 
 
 def load_package(root: str | os.PathLike[str], baseline: bool = False) -> Package:
-    """Discover a current 0.7.0 package or an explicit verification baseline."""
+    """Discover a current 0.8.0 package or an explicit verification baseline."""
 
     root_path = Path(root)
-    package = Package(root=root_path, name=root_path.name)
+    package = Package(root=root_path, name=root_path.name, baseline=baseline)
     package.manifest = _read_toml(package, "package.quoll.toml")
     package.workspace = _read_toml(package, "workspace.quoll.toml")
     workspace_only = package.manifest is None and (root_path / "workspace.quoll.toml").is_file()
@@ -1397,14 +2346,17 @@ def load_package(root: str | os.PathLike[str], baseline: bool = False) -> Packag
                 package.workspace_members.append(
                     load_package(root_path / member_path, baseline=baseline)
                 )
-    members: list[str] = []
-    if package.membership and isinstance(package.membership.get("modules"), list):
-        members = [
-            path
-            for path in package.membership["modules"]
-            if isinstance(path, str) and _valid_module_path(path)
-        ]
-    _discover_modules(package, list(dict.fromkeys(members)), baseline=baseline)
+    members: dict[str, str] = {}
+    if package.membership and isinstance(package.membership.get("modules"), dict):
+        members = {
+            logical: location
+            for logical, location in package.membership["modules"].items()
+            if _valid_logical_module_path(logical)
+            and isinstance(location, str)
+            and _valid_module_path(location)
+        }
+    _discover_modules(package, members, baseline=baseline)
+    _retire_self_defines(package)
     if not workspace_only:
         _load_related_decisions(package)
     package.findings = validate_structured(package)
@@ -1446,32 +2398,19 @@ def _mask_code_spans(text: str) -> str:
 
 
 def _mask_literals(text: str) -> str:
-    """Blank code and literal fences while retaining newlines and view blocks."""
+    """Blank code and literal fences while retaining every admitted view block."""
 
     lines = text.splitlines(keepends=True)
     output = list(lines)
+    view_openings = {start - 1 for _view, start, _end in _view_blocks(lines)}
     fence: str | None = None
     fence_is_view = False
-    section: str | None = None
-    section_had_fence = False
-    seen_sections: set[str] = set()
     for index, line in enumerate(lines):
-        heading = _atx_heading(line)
-        if heading is not None and fence is None:
-            level, text = heading
-            if level <= 2:
-                section = None
-                section_had_fence = False
-                if level == 2 and text in {"Structure", "Flow", "Rules"} and text not in seen_sections:
-                    section = text
-                    seen_sections.add(text)
         marker = _fence_marker(line)
         if marker is not None:
             if fence is None:
                 fence = marker
-                fence_is_view = bool(section and not section_had_fence)
-                if section:
-                    section_had_fence = True
+                fence_is_view = index in view_openings
                 output[index] = "\n" if line.endswith("\n") else ""
                 continue
             if _is_fence_close(line, fence):
@@ -1497,7 +2436,7 @@ def extract_refs(text: str | SourceFile, with_lines: bool = False):
     references = []
     for match in re.finditer(r"\[([^\[\]\n]+)\](?!\()", masked):
         name = match.group(1).strip()
-        if not name:
+        if not name or _native_marker(name):
             continue
         if with_lines:
             references.append((name, masked.count("\n", 0, match.start()) + 1))
@@ -2411,13 +3350,22 @@ class _SemanticResolver:
                         return self._merge(structural, exposed)
                     return self._merge(_SemanticResolution(model.paired_targets(items[0])), exposed)
         targets = [self._interface_target_for(model, interface) for interface in candidates]
+        if rest[0] != "default":
+            targets.extend(
+                candidate
+                for candidate in model.modules.values()
+                if candidate.module is not None
+                and candidate.module.path
+                and self._parent_path(candidate.module.path) == module.path
+                and candidate.name == rest[0]
+            )
         visible = [candidate for candidate in targets if self._visible(candidate, True, False)]
         if targets and not visible:
             structural = _SemanticResolution(status="sight", detail="interface is private at this point")
             return self._merge(structural, exposed)
         targets = _semantic_unique(visible)
         if not targets:
-            structural = _SemanticResolution(status="unresolved", detail="module has no interface or default item with this name")
+            structural = _SemanticResolution(status="unresolved", detail="module has no child module, interface, or default item with this name")
             return self._merge(structural, exposed)
         if len(targets) > 1:
             structural = _SemanticResolution(status="ambiguous", detail="module path has multiple targets")
@@ -2663,6 +3611,7 @@ class _SemanticChecker:
             self.models[id(member)] = prepared.model
         self.findings: list[Finding] = []
         self.resolved_sites: list[tuple[_SemanticSite, _SemanticResolution]] = []
+        self.structural_sites: list[tuple[_SemanticSite, StructuralLocator]] = []
         self.unavailable_sites: list[tuple[_SemanticSite, _SemanticResolution]] = []
         self.include_targets: dict[
             tuple[_SemanticInterface, _SemanticInterface], _SemanticTarget
@@ -2766,6 +3715,10 @@ class _SemanticChecker:
             default = self.model.default_interface(module)
             if len(marked) > 1:
                 self.error("semantic.one-module-lead", module.path or self.package.name, module.name, "more than one named interface is marked module lead")
+            if module.path == "" and not headers and module.body is None:
+                # The manifest alone supplies a degenerate root's identity,
+                # purpose and boundary; no synthetic private interface exists.
+                continue
             if module.body is None and default is None and len(marked) != 1:
                 self.error("semantic.one-module-lead", module.path or self.package.name, module.name, "a module without a body or default header needs exactly one named module lead")
             seen_interfaces: dict[str, list[_SemanticInterface]] = {}
@@ -2809,12 +3762,19 @@ class _SemanticChecker:
                     if "." in item.name or item.name == "default":
                         self.error("semantic.defaults" if item.name == "default" else "semantic.identifiers", module.body, item.name, "item name contains a dot or is reserved", item.line)
 
+    @staticmethod
+    def _front_relations(source: SourceFile, key: str) -> list:
+        """Return a front-matter relation list; a malformed value is already reported."""
+
+        value = source.front.get(key, [])
+        return value if isinstance(value, list) else []
+
     def _resolve_implements(self) -> None:
         for module in self.package.modules:
             body = module.body
             if body is not None:
                 resolver = self.resolver_for(body, module)
-                for reference in body.front.get("implements", []):
+                for reference in self._front_relations(body, "implements"):
                     if not isinstance(reference, str):
                         continue
                     resolution = resolver.resolve(reference, include_implemented=False, allow_parent=True, relation=True)
@@ -2831,62 +3791,143 @@ class _SemanticChecker:
         for interface in self.model.interfaces:
             source = interface.source
             resolver = self.resolver_for(source, interface.module)
-            for reference in source.front.get("implements", []):
+            seen: set[str] = set()
+            for reference in self._front_relations(source, "implements"):
                 if not isinstance(reference, str):
                     continue
                 resolution = resolver.resolve(reference, include_implemented=False, allow_parent=True, relation=True)
                 implemented = self._one_interface(resolution)
                 if interface.kind == "provider":
-                    self.error("semantic.provider-purity", source, reference, "a provider interface implements nothing")
+                    if implemented is interface:
+                        self.error(
+                            "semantic.implemented",
+                            source,
+                            interface.name,
+                            "a provider interface cannot declare self implementation",
+                        )
+                    else:
+                        self.error("semantic.provider-purity", source, reference, "a provider interface implements nothing")
                     continue
+                if reference in seen:
+                    self.error("semantic.implementable", source, reference, "implements lists the same entry more than once")
+                    continue
+                seen.add(reference)
                 if implemented is None:
                     self.error("semantic.implementable", source, reference, resolution.detail or "implements relation does not name one visible interface")
                     continue
+                if implemented is interface:
+                    self.model.self_implemented.add(interface)
+                    continue
                 if implemented.kind != "provider":
-                    self.error("semantic.implementable", source, reference, "a consumer interface implements only a declared provider interface")
+                    self.error("semantic.implementable", source, reference, "an interface implements only a declared provider interface or itself")
                     continue
                 interface.implements.append(implemented)
+            if source.front.get("implementation") == "self":
+                # Retired notation, still read as what it will become.
+                if interface.kind == "provider":
+                    self.error(
+                        "semantic.implemented",
+                        source,
+                        interface.name,
+                        "a provider interface cannot declare self implementation",
+                    )
+                else:
+                    self.model.self_implemented.add(interface)
             if interface.kind == "provider":
                 for item in source.items:
                     if item.impl is not None:
                         self.error("semantic.provider-purity", source, item.impl, "a provider interface cannot contain implementation pairs", item.line)
 
-    def _check_implementations(self) -> None:
-        for interface in self.model.interfaces:
-            declared = interface.source.front.get("implementation")
-            self_implemented = declared == "self"
-            if interface.kind == "provider":
-                if self_implemented:
-                    self.error(
-                        "semantic.implemented",
-                        interface.source,
-                        interface.name,
-                        "a provider interface cannot declare self implementation",
-                    )
+    def _check_responsibility(self) -> None:
+        """Account for every item: the default, its marked exceptions and its pair."""
+
+        admitted = {
+            "Structure": {"defines", "open"},
+            "Flow": {"open"},
+            "Rules": {"requires", "open"},
+        }
+        pair_conflicts = {
+            "defines": "a self-contained defines item cannot also have a pair",
+            "requires": "a consumer requires item cannot also have a pair",
+            "open": "an unsettled open item cannot also have a pair",
+        }
+        for module in self.package.modules:
+            for source in module.files:
+                if source.kind not in {"header", "private header", "body"}:
+                    continue
+                interface = self.model.by_source.get(source.path)
+                self_interface = interface is not None and interface in self.model.self_implemented
+                for item in source.items:
+                    if item.view not in admitted:
+                        # Opaque items retain statements and attachments but carry
+                        # no standard direction, pair or implementation default.
+                        continue
+                    if (
+                        item.opener == "defines"
+                        and item.view != "Structure"
+                        and source.kind != "body"
+                        and not self_interface
+                    ):
+                        # A `defines:` outside Structure is read as the default and
+                        # reported per item; one in a self interface, in any view, is
+                        # retired notation, reported once per opener line at load.
+                        self.error(
+                            "semantic.direction",
+                            source,
+                            item.name,
+                            f"defines is not admitted in {item.view}",
+                            item.line,
+                        )
+                    if item.direction is not None and item.direction not in admitted[item.view]:
+                        self.error(
+                            "semantic.direction",
+                            source,
+                            item.name,
+                            f"{item.direction} is not admitted in {item.view}",
+                            item.line,
+                        )
+                    if item.impl is not None and item.direction is not None:
+                        self.error(
+                            "semantic.responsibility",
+                            source,
+                            item.name,
+                            pair_conflicts[item.direction],
+                            item.line,
+                        )
+
+    def _implementation_required(self, interface: _SemanticInterface) -> bool:
+        for target in self.model.interface_items(interface):
+            item = target.item
+            if (
+                item is None
+                or item.view not in {"Structure", "Flow", "Rules"}
+                or item.direction is not None
+                or item.impl is not None
+            ):
                 continue
+            declaring = target.interface
+            if declaring is not None and declaring in self.models.get(
+                id(declaring.package), self.model
+            ).self_implemented:
+                # An included interface that implements itself already keeps the
+                # including interface's promise for that item: the including
+                # interface owes no implementation of it, as R48 has it.
+                continue
+            # An unmarked item is implementation-required in every view. An
+            # existing public pair is itself the consumer interface's
+            # implementation evidence for a provider, not a request for a
+            # second owning-body implementation of that consumer.
+            return True
+        return False
+
+    def _check_implementations(self) -> None:
+        self._check_responsibility()
+        for interface in self.model.interfaces:
             if interface.kind != "consumer":
                 continue
+            self_implemented = interface in self.model.self_implemented
             body_implementations = self.model.body_implementations.get(interface, [])
-            if self_implemented:
-                self.model.self_implemented.add(interface)
-            if self_implemented and any(
-                target.item is not None and target.item.view == "Flow"
-                for target in self.model.interface_items(interface)
-            ):
-                self.error(
-                    "semantic.implemented",
-                    interface.source,
-                    interface.name,
-                    "a self-implementing consumer interface cannot promise Flow actions",
-                )
-            if not self_implemented and not body_implementations:
-                self.error(
-                    "semantic.implemented",
-                    interface.source,
-                    interface.name,
-                    "consumer interface has no explicit self or owning-body implementation",
-                )
-            elif self_implemented and body_implementations:
+            if self_implemented and body_implementations:
                 self.error(
                     "semantic.implemented",
                     interface.source,
@@ -2899,6 +3940,13 @@ class _SemanticChecker:
                     interface.source,
                     interface.name,
                     "consumer interface has duplicate owning-body implementations",
+                )
+            elif not self_implemented and self._implementation_required(interface) and not body_implementations:
+                self.error(
+                    "semantic.implemented",
+                    interface.source,
+                    interface.name,
+                    "consumer interface with implementation-required behavior has no explicit owning-body implementation",
                 )
 
     def _check_provider_backing(self) -> None:
@@ -3197,14 +4245,19 @@ class _SemanticChecker:
                     for target in self.model.interface_items(interface):
                         implemented_items.setdefault(target.name, []).append(target)
                 for item in body.items:
+                    if item.view not in {"Structure", "Flow", "Rules"}:
+                        continue
                     if item.impl is None:
-                        if item.name in implemented_items:
+                        # An item whose retired pair opener was stacked with a
+                        # marker reads as the marker alone; its retired opener
+                        # line is reported and nothing cascades from its pairing.
+                        if item.name in implemented_items and not item.retired_pair:
                             self.error("semantic.paired", body, item.name, "unpaired body item bears an implemented interface item's name", item.line)
                         continue
                     resolution = resolver.resolve(item.impl, relation=True)
                     interface = self._one_interface(resolution)
                     if interface is None or interface not in implemented:
-                        self.error("semantic.relations", body, item.impl, "impl relation does not name an interface this module implements", item.line)
+                        self.error("semantic.relations", body, item.impl, "pair relation does not name an interface this module implements", item.line)
                         continue
                     self.model.pair_interfaces[(body.path, id(item))] = interface
                     matches = [target for target in self.model.interface_items(interface) if target.name == item.name]
@@ -3224,7 +4277,7 @@ class _SemanticChecker:
                 resolution = resolver.resolve(item.impl, relation=True)
                 provided = self._one_interface(resolution)
                 if provided is None or provided not in implemented:
-                    self.error("semantic.relations", source, item.impl, "public impl relation does not name a provider interface this consumer implements", item.line)
+                    self.error("semantic.relations", source, item.impl, "public pair relation does not name a provider interface this consumer implements", item.line)
                     continue
                 self.model.pair_interfaces[(source.path, id(item))] = provided
                 matches = [target for target in self.model.interface_items(provided) if target.name == item.name]
@@ -3232,6 +4285,81 @@ class _SemanticChecker:
                     self.error("semantic.paired", source, item.name, "public pair has no unique same-named provider item", item.line)
                 else:
                     self.model.pair_targets[(source.path, id(item))] = self._pair_target_provenance(resolution, matches)
+        self._check_required_pairs()
+
+    def _required_pair_target(self, target: _SemanticTarget) -> bool:
+        """Apply the current implementing qualifier and included-self exception."""
+
+        item = target.item
+        if (
+            item is None
+            or item.view not in {"Structure", "Flow", "Rules"}
+            or item.direction is not None
+            or item.impl is not None
+        ):
+            return False
+        declaring = target.interface
+        if declaring is None:
+            return False
+        model = self.models.get(id(declaring.package), self.model)
+        return declaring not in model.self_implemented
+
+    def _has_required_pair(
+        self,
+        source: SourceFile,
+        interface: _SemanticInterface,
+        item_name: str,
+    ) -> bool:
+        return any(
+            item.name == item_name
+            and self.model.pair_interfaces.get((source.path, id(item))) is interface
+            for item in source.items
+        )
+
+    def _check_required_pairs(self) -> None:
+        """Require every explicit implementation to account for each required item."""
+
+        for module in self.package.modules:
+            body = module.body
+            if body is None:
+                continue
+            for implemented in self.model.implemented.get(module.path, set()):
+                implemented_model = self.models.get(id(implemented.package), self.model)
+                if implemented in implemented_model.self_implemented:
+                    continue
+                for target in self.model.interface_items(implemented):
+                    if not self._required_pair_target(target):
+                        continue
+                    if self._has_required_pair(body, implemented, target.name):
+                        continue
+                    item = target.item
+                    self.error(
+                        "semantic.paired",
+                        target.source or implemented.source,
+                        target.name,
+                        f"implementation-required item has no explicit same-named pair in the owning body of {module.name}",
+                        item.line if item is not None else 0,
+                    )
+        for consumer in self.model.interfaces:
+            if consumer.kind != "consumer":
+                continue
+            for provided in consumer.implements:
+                provided_model = self.models.get(id(provided.package), self.model)
+                if provided in provided_model.self_implemented:
+                    continue
+                for target in self.model.interface_items(provided):
+                    if not self._required_pair_target(target):
+                        continue
+                    if self._has_required_pair(consumer.source, provided, target.name):
+                        continue
+                    item = target.item
+                    self.error(
+                        "semantic.paired",
+                        target.source or consumer.source,
+                        target.name,
+                        f"implementation-required provider item has no explicit same-named public pair in consumer interface {consumer.name}",
+                        item.line if item is not None else 0,
+                    )
 
     def _check_body_unique_names(self) -> None:
         for module in self.package.modules:
@@ -3256,16 +4384,23 @@ class _SemanticChecker:
         for interface in self.model.interfaces:
             groups: dict[str, list[Item]] = {}
             for item in interface.source.items:
-                if item.impl is not None:
-                    groups.setdefault(item.name, []).append(item)
+                groups.setdefault(item.name, []).append(item)
             for name, items in groups.items():
                 if len(items) < 2:
                     continue
-                interfaces = [
+                # Only same-named public pairs under genuinely different
+                # provider relations share a name. A pair never legalizes an
+                # additional unpaired or same-relation declaration.
+                if any(item.impl is None for item in items):
+                    if all(item.impl is None for item in items):
+                        continue  # The early unpaired-name check reports this once.
+                    self.error("semantic.unique-names", interface.source, name, "public pairs and unpaired items declare one item name", items[1].line)
+                    continue
+                providers = [
                     self.model.pair_interfaces.get((interface.source.path, id(item)))
                     for item in items
                 ]
-                distinct_pairs = all(provided is not None for provided in interfaces) and len({id(provided) for provided in interfaces}) == len(items)
+                distinct_pairs = all(provided is not None for provided in providers) and len({id(provided) for provided in providers}) == len(items)
                 if not distinct_pairs:
                     self.error("semantic.unique-names", interface.source, name, "public pairs declare an item name more than once for one provider interface", items[1].line)
 
@@ -3426,7 +4561,7 @@ class _SemanticChecker:
                     relation_lines = {
                         start + index
                         for index, line in enumerate(text.splitlines())
-                        if re.match(r"^\s*impl\s+\[[^\]]+\]\s*:?\s*$", line)
+                        if re.match(r"^\s*(?:implements|impl)\s+\[[^\]]+\]\s*:?\s*$", line)
                     }
                     for reference, line in extract_refs(text, with_lines=True):
                         physical = line + offset
@@ -3466,6 +4601,14 @@ class _SemanticChecker:
 
     def _resolve_sites(self) -> None:
         for site in self._sites():
+            if "@" in site.reference:
+                try:
+                    locator = parse_structural_locator(self.package, site.reference)
+                except ValueError as error:
+                    self.error("semantic.structural-locator", site.source, site.reference, str(error), site.line)
+                else:
+                    self.structural_sites.append((site, locator))
+                continue
             resolver = self.resolver_for(site.source, site.module)
             resolution = resolver.resolve(site.reference, item=site.item)
             if resolution.status == "unresolved":
@@ -3616,6 +4759,10 @@ class _SemanticChecker:
                             decision.line,
                         )
                     for reference, bare in references:
+                        if "@" in reference:
+                            # Structural designation evidence is collected by
+                            # _resolve_sites and adds no ordinary Stated by edge.
+                            continue
                         resolution = self._resolve_decision_reference(
                             resolver, reference, bare=bare
                         )
@@ -4332,7 +5479,7 @@ def public_reading(
     supplied = tuple(dependency_packages)
     unsupported = [candidate for candidate in (package, *supplied) if candidate.edition != CURRENT_EDITION]
     if unsupported:
-        raise ValueError("public reading requires current edition 0.7.0 for every supplied package")
+        raise ValueError("public reading requires current edition 0.8.0 for every supplied package")
     checker = _SemanticChecker(package, supplied)
     checker.run()
     return checker.public_reading
@@ -4377,6 +5524,19 @@ def _resolved_target_identity(target: _SemanticTarget) -> str:
     return f"{package}:{target.kind}:{target.name}"
 
 
+def _structural_target_identity(locator: StructuralLocator) -> str:
+    owner = locator.package_id
+    if locator.kind == "module":
+        return f"{owner}:module:{locator.module_path}"
+    if locator.kind == "body":
+        if locator.item_name is not None:
+            return f"{owner}:body-item:{locator.module_path}:{locator.item_name}"
+        return f"{owner}:body:{locator.module_path}"
+    if locator.item_name is not None:
+        return f"{owner}:item:{locator.module_path}:{locator.interface_name}:{locator.item_name}"
+    return f"{owner}:interface:{locator.module_path}:{locator.interface_name}"
+
+
 def dependent_site_evidence(
     package: Package,
     dependency_packages: Iterable[Package] = (),
@@ -4411,11 +5571,21 @@ def dependent_site_evidence(
         add(site, resolution)
     for site, resolution in checker.unavailable_sites:
         add(site, resolution)
+    for site, locator in checker.structural_sites:
+        records.append(
+            ResolvedTargetSite(
+                _structural_target_identity(locator),
+                site.source.path,
+                site.line,
+                site.reference,
+                "structural",
+            )
+        )
     for module in package.modules:
         body = module.body
         if body is not None:
             resolver = checker.resolver_for(body, module)
-            for reference in body.front.get("implements", []):
+            for reference in checker._front_relations(body, "implements"):
                 if isinstance(reference, str):
                     add(
                         _SemanticSite(body, module, reference, 1, "implements"),
@@ -4431,7 +5601,7 @@ def dependent_site_evidence(
             owner = checker.model.by_source.get(source.path)
             if owner is not None:
                 resolver = checker.resolver_for(source, module)
-                for reference in source.front.get("implements", []):
+                for reference in checker._front_relations(source, "implements"):
                     if isinstance(reference, str):
                         add(
                             _SemanticSite(source, module, reference, 1, "implements"),
@@ -4484,6 +5654,7 @@ def dependent_site_evidence(
         "semantic.implementable",
         "semantic.includable",
         "semantic.relations",
+        "semantic.structural-locator",
     }
     if any(finding.rule in incomplete_rules for finding in findings):
         limits.append("sites with unresolved or invalid references are absent from mechanical evidence")
@@ -5272,6 +6443,7 @@ def _planned_decision_lifetime_findings(
         for identifier in plan.withdraw_uncommitted
     }
     restored: dict[str, Decision] = {}
+    restorations = {restoration.id: restoration for restoration in plan.restore_committed}
     for restoration in plan.restore_committed:
         predecessor, restoration_findings = _restored_committed_decision(
             plan,
@@ -5464,6 +6636,25 @@ def _planned_decision_lifetime_findings(
             continue
         location = matching[0]
         decision = location.decision
+        restoration = restorations.get(stub.id)
+        if (
+            restoration is not None
+            and stub.id in restored
+            and decision.active
+            and decision.successor is None
+        ):
+            # A proved restoration may return the committed predecessor to the
+            # active file instead of leaving it as a pointer into Git history.
+            # Here stub.successor names the baseline pointer's withdrawn
+            # uncommitted successor; the pointer-only branch below instead
+            # reads it as the current pointer's target.
+            if stub.successor != restoration.uncommitted_successor:
+                findings.append(_plan_finding(
+                    plan, "lifetime.restoration-shape", stub.id,
+                    "a restored committed predecessor must keep its planned stub pointer "
+                    "naming the withdrawn uncommitted successor",
+                ))
+            continue
         if not _pointer_only_stub(decision) or decision.successor != stub.successor:
             findings.append(_plan_finding(
                 plan, "lifetime.stub-shape", stub.id,
@@ -5501,6 +6692,12 @@ def _planned_decision_lifetime_findings(
         if formerly is not None and decision.active:
             previous = global_committed.get(decision.id, [])
             inherited = any(_decision_field(item.decision, "Formerly") == formerly for item in previous)
+            restored_predecessor = restored.get(decision.id)
+            if restored_predecessor is not None and _decision_field(
+                restored_predecessor, "Formerly"
+            ) == formerly:
+                # The proved committed predecessor carries this inherited field.
+                inherited = True
             if not inherited and (decision.id, formerly) not in planned_links:
                 findings.append(_plan_finding(
                     plan, "lifetime.formerly-forged", decision.id,
@@ -5695,7 +6892,16 @@ _NEGATIVE_PATTERNS = tuple(
         r"\bwithout\s+(?:any\s+)?[\w-]+",
     )
 )
-_PROSE_CORE_WORDS = {"structure", "flow", "rules", "open", "ensures", "requires", "impl", "default"}
+_PROSE_CORE_WORDS = {
+    "structure",
+    "flow",
+    "rules",
+    "defines",
+    "implements",
+    "open",
+    "requires",
+    "default",
+}
 
 
 def _negative_material(text: str) -> bool:

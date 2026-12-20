@@ -16,6 +16,10 @@ sys.path.insert(0, str(TEST_DIR.parent / "scripts"))
 from quollcheck import (  # noqa: E402
     Finding,
     Package,
+    _opener,
+    _parse_view,
+    _SemanticChecker,
+    _view_blocks,
     check_package,
     decision_lifetime_findings,
     dependent_site_evidence,
@@ -27,6 +31,129 @@ from quollcheck import (  # noqa: E402
 
 
 PID = "pkg:quoll/example.com/demo"
+
+
+def module_mapping(modules) -> str:
+    return "[modules]\n" + "".join(
+        f"\"{module.replace('/', '.')}\" = \"{module}\"\n" for module in modules
+    )
+
+
+def define_unmarked_structure(text: str) -> str:
+    """Mark an ordinary consumer header's unmarked Structure items `defines:`.
+
+    An unmarked item is implementation-required in every view, so a fixture header
+    whose Structure items are self-contained declarations says so.
+    """
+
+    lines = text.splitlines(keepends=True)
+    edits = []
+    for view, start, end in _view_blocks(lines):
+        if view != "Structure":
+            continue
+        parsed = _parse_view(lines, start, end)
+        runs = []
+        run = []
+        for item in parsed:
+            if item.direction is None and item.impl is None:
+                run.append(item)
+            elif run:
+                runs.append(run)
+                run = []
+        if run:
+            runs.append(run)
+        candidates = [
+            len(lines[index]) - len(lines[index].lstrip(" "))
+            for index in range(start, end)
+            if lines[index].strip() and not lines[index].lstrip(" ").startswith("\t")
+        ]
+        if not candidates:
+            continue
+        base = min(candidates)
+        for items in runs:
+            first = items[0].line - 1
+            stop = end
+            for index in range(first + 1, end):
+                raw = lines[index]
+                indent = len(raw) - len(raw.lstrip(" "))
+                if indent == base and raw.strip() and _opener(raw.strip()) is not None:
+                    stop = index
+                    break
+            edits.append((first, stop, base))
+    for first, stop, base in reversed(edits):
+        newline = "\r\n" if lines[first].endswith("\r\n") else "\n"
+        for index in range(first, stop):
+            if lines[index].strip():
+                lines[index] = "  " + lines[index]
+        lines.insert(first, " " * base + "defines:" + newline)
+    return "".join(lines)
+
+
+def front_matter(text: str) -> dict:
+    """Parse a fixture's front matter; absent or malformed matter has no keys."""
+
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "+++":
+        return {}
+    try:
+        closing = lines.index("+++", 1)
+    except ValueError:
+        return {}
+    try:
+        return tomllib.loads("\n".join(lines[1:closing]))
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def own_interface_name(relative: str, package_name: str = "demo") -> str:
+    """Return the name by which a header's own interface answers in `implements`."""
+
+    name = relative.rsplit("/", 1)[-1]
+    stem = name.removesuffix(".private.h.md").removesuffix(".h.md")
+    module = relative.rsplit("/", 1)[0] if "/" in relative else ""
+    module_name = module.rsplit("/", 1)[-1] if module else package_name
+    if name.endswith(".h.md") and not name.endswith(".private.h.md") and stem == module_name:
+        return "default"
+    return stem
+
+
+def declares_self(front: dict, own_name: str) -> bool:
+    """Tell whether a header declares self implementation, in either notation."""
+
+    if front.get("implementation") == "self":
+        return True
+    implements = front.get("implements")
+    return isinstance(implements, list) and own_name in implements
+
+
+def add_explicit_pairs(text: str, relation: str, *names: str) -> str:
+    """Insert explicit supplied pairs into a fixture's first standard view."""
+
+    text = textwrap.dedent(text)
+    lines = text.splitlines(keepends=True)
+    block = next(
+        ((start, end) for view, start, end in _view_blocks(lines) if view in {"Structure", "Flow", "Rules"}),
+        None,
+    )
+    if block is None:
+        return text + "## Structure\n```\n  implements [" + relation + "]:\n" + "".join(f"    {name}    supplied account\n" for name in names) + "```\n"
+    start, end = block
+    candidates = [
+        len(lines[index]) - len(lines[index].lstrip(" "))
+        for index in range(start, end)
+        if lines[index].strip() and not lines[index].lstrip(" ").startswith("\t")
+    ]
+    base = min(candidates) if candidates else 2
+    addition = [" " * base + f"implements [{relation}]:\n"]
+    addition.extend(" " * (base + 2) + f"{name}    supplied account\n" for name in names)
+    lines[end:end] = addition
+    return "".join(lines)
+
+
+def add_pair_inventory(text: str, pairs: dict[str, tuple[str, ...]]) -> str:
+    for relation, names in pairs.items():
+        text = add_explicit_pairs(text, relation, *names)
+    return text
 
 
 class PackageFixtures:
@@ -54,7 +181,7 @@ class PackageFixtures:
         defaults: bool = True,
         root: Path | None = None,
         pid: str = PID,
-        edition: str = "0.7.0",
+        edition: str = "0.8.0",
     ) -> Package:
         root = root or self.root
         dependency_text = ", ".join(f'"{dependency}"' for dependency in (dependencies or []))
@@ -63,7 +190,7 @@ class PackageFixtures:
             f'id = "{pid}"\nedition = "{edition}"\ndescription = "Demo."\ndependencies = [{dependency_text}]\n',
             root,
         )
-        self.write("modules.quoll.toml", "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n", root)
+        self.write("modules.quoll.toml", module_mapping(modules), root)
         self.write("package.lock.quoll.toml", "dependencies = []\n", root)
         name = pid.rsplit("/", 1)[-1]
         supplied = {
@@ -108,18 +235,21 @@ class PackageFixtures:
                 return text.replace("+++\n", '+++\nkind = "consumer"\n', 1)
             return '+++\nkind = "consumer"\n+++\n' + text
 
-        def self_header(text: str) -> str:
+        def header_text(relative: str, text: str) -> str:
             text = with_kind(text)
-            if (
-                'kind = "provider"' in text
-                or "kind = 'provider'" in text
-                or "## Flow" in text
-                or re.search(r"(?m)^implementation\s*=", text) is not None
-            ):
+            front = front_matter(text)
+            if front.get("kind") == "provider" or declares_self(front, own_interface_name(relative, name)):
                 return text
-            if text.startswith("+++\n"):
-                return text.replace("+++\n", '+++\nimplementation = "self"\n', 1)
-            return '+++\nimplementation = "self"\n+++\n' + text
+            if relative in implemented_headers:
+                # An owning body supplies its interface's unmarked items.
+                return text
+            return define_unmarked_structure(text)
+
+        def standalone_header(relative: str, text: str) -> str:
+            text = header_text(relative, text)
+            if 'kind = "provider"' in text or "kind = 'provider'" in text or "## Flow" in text:
+                return text
+            return text.replace("+++\n", "+++\n\n", 1)
 
         def explicit_default(text: str) -> str:
             implements_line = next((line for line in text.splitlines() if line.startswith("implements")), "")
@@ -133,20 +263,21 @@ class PackageFixtures:
 
         if defaults:
             root_header = f"{name}.h.md"
-            self.write(root_header, self_header("Root.\n") if root_header not in implemented_headers else with_kind("Root.\n"), root)
+            self.write(root_header, standalone_header(root_header, "Root.\n") if root_header not in implemented_headers else header_text(root_header, "Root.\n"), root)
             for module in modules:
                 leaf = module.rsplit("/", 1)[-1]
                 header = f"{module}/{leaf}.h.md"
-                self.write(header, self_header("Module.\n") if header not in implemented_headers else with_kind("Module.\n"), root)
+                self.write(header, standalone_header(header, "Module.\n") if header not in implemented_headers else header_text(header, "Module.\n"), root)
         for relative, text in supplied.items():
             if relative.endswith(".h.md"):
-                text = with_kind(text)
+                if relative not in implemented_headers:
+                    text = standalone_header(relative, text)
+                else:
+                    text = header_text(relative, text)
             if relative in body_defaults:
                 default_text = supplied.get(body_defaults[relative], "")
                 if 'kind = "provider"' not in default_text and "kind = 'provider'" not in default_text:
                     text = explicit_default(text)
-            elif relative.endswith(".h.md") and relative not in implemented_headers:
-                text = self_header(text)
             self.write(relative, text, root)
         return load_package(root)
 
@@ -211,13 +342,13 @@ class ResolutionCase(PackageFixtures, unittest.TestCase):
                   run    nothing
                 ```
                 """,
-            "mod/mod.body.md": """\
+            "mod/mod.body.md": add_explicit_pairs("""\
                 ## Flow
                 ```
-                  impl [default]:
+                  implements [default]:
                     run    [first]
                 ```
-                """,
+                """, "default", "first"),
             "mod/mod.decisions.md": """\
                 **D-1. Old**
                 *Stated by* [missing]
@@ -469,11 +600,11 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
                 ## Flow
                 ```
                   body_only    [body_only] [default_item] [one_only] [two_item] [default.default_item] [one.one_only] [two.two_item]
-                  impl [default]:
+                  implements [default]:
                     default_pair    [default_item] [one_for_default]
-                  impl [one]:
+                  implements [one]:
                     one_pair    [one_item] [included_one] [deep_one] [two_for_one] [default_for_one] [body_only] [one.one_item] [two.two_item]
-                  impl [two]:
+                  implements [two]:
                     two_pair    [two_item] [one_for_two] [body_only]
                 ```
                 """,
@@ -525,13 +656,13 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
                 ## Structure
                 ```
                   local    own
-                  impl [api]:
+                  implements [api]:
                     mapping    [local] [own_included] [provided_only] [included_provider] [api.provided_only] [api.included_provider]
                 ```
                 """,
             "mod/own_base.h.md": "## Structure\n```\n  own_included    own included\n```\n",
-            "mod/api.h.md": '+++\nkind = "provider"\nincludes = ["provider_base"]\n+++\n## Structure\n```\n  mapping         pair\n  provided_only   provider\n```\n',
-            "mod/provider_base.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  included_provider    included\n```\n',
+            "mod/api.h.md": '+++\nkind = "provider"\nincludes = ["provider_base"]\n+++\n## Structure\n```\n  mapping         pair\n  open:\n    provided_only   provider\n```\n',
+            "mod/provider_base.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  open:\n    included_provider    included\n```\n',
         })
         findings = self.findings(package)
         self.assertEqual(
@@ -560,7 +691,7 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
             "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\n## Structure\n```\n  default_item    default\n  paired_item     default pair\n```\n',
             "mod/base.h.md": "## Structure\n```\n  included_item    included\n```\n",
             "mod/api.h.md": "## Structure\n```\n  named_item        named\n  unrelated_item    unrelated\n```\n",
-            "mod/mod.body.md": "## Flow\n```\n  body_only    body\n  impl [default]:\n    paired_item    body pair\n```\n",
+            "mod/mod.body.md": "## Flow\n```\n  body_only    body\n  implements [default]:\n    paired_item    body pair\n```\n",
             "mod/mod.decisions.md": """\
                 +++
                 [aliases]
@@ -614,11 +745,11 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
 
     def test_body_aliases_use_file_scope_but_collide_with_every_pair_pool(self) -> None:
         package = self.make({
-            "mod/mod.h.md": "## Structure\n```\n  default_item    default\n```\n",
+            "mod/mod.h.md": "## Structure\n```\n  open:\n    default_item    default\n```\n",
             "mod/one.h.md": "## Structure\n```\n  pair_one    pair\n  one_item    one\n```\n",
             "mod/two.h.md": "## Structure\n```\n  pair_two    pair\n  two_item    two\n```\n",
             "mod/unused.h.md": "## Structure\n```\n  unrelated    unrelated\n```\n",
-            "mod/mod.body.md": """\
+            "mod/mod.body.md": add_pair_inventory("""\
                 +++
                 implements = ["one", "two"]
                 [aliases]
@@ -630,12 +761,15 @@ class InterfaceItemScopeCase(PackageFixtures, unittest.TestCase):
                 +++
                 ## Flow
                 ```
-                  impl [one]:
+                  implements [one]:
                     pair_one    [two_item] [unrelated] [default_item]
-                  impl [two]:
+                  implements [two]:
                     pair_two    implementation
                 ```
-                """,
+                """, {
+                "one": ("one_item",),
+                "two": ("two_item",),
+            }),
         })
         findings = self.findings(package)
         self.assertEqual(
@@ -717,7 +851,7 @@ class DefaultPathPreferenceCase(PackageFixtures, unittest.TestCase):
     def test_included_paired_default_item_preserves_the_complete_pair_identity(self) -> None:
         package = self.make({
             "mod/mod.h.md": '+++\nincludes = ["base"]\n+++\nDefault.\n',
-            "mod/base.h.md": '+++\nimplements = ["api"]\n+++\n## Structure\n```\n  impl [api]:\n    included    paired mapping\n```\n',
+            "mod/base.h.md": '+++\nimplements = ["api"]\n+++\n## Structure\n```\n  implements [api]:\n    included    paired mapping\n```\n',
             "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  included    provider promise\n```\n',
             "mod/other.h.md": "Paired [default.included] and [mod.included].\n",
         })
@@ -825,7 +959,7 @@ class DefaultPathPreferenceCase(PackageFixtures, unittest.TestCase):
     def test_workspace_default_spelling_has_no_module_default_context(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write(
             "workspace.decisions.md",
@@ -929,7 +1063,7 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
                 defaults=False,
                 root=Path(temporary.name),
                 pid=pid,
-                edition=units[0].edition if units else "0.7.0",
+                edition=units[0].edition if units else "0.8.0",
             )
         return rebuilt[package.id], rebuilt
 
@@ -961,7 +1095,7 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
         package = self.natural_package()
         self.write(
             "inspect.private.h.md",
-            '+++\nkind = "consumer"\nimplementation = "self"\n+++\nResolve [model.kernel.uses], [demo.short.uses], and [demo.model.kernel.uses].\n',
+            '+++\nkind = "consumer"\n+++\nResolve [model.kernel.uses], [demo.short.uses], and [demo.model.kernel.uses].\n',
         )
         package = load_package(self.root)
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
@@ -1287,7 +1421,7 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
 
         self.write(
             "demo.h.md",
-            '+++\nkind = "consumer"\nimplementation = "self"\n[exposes]\na = "a"\nb = "b"\nc = "c"\n+++\nRoot.\n',
+            '+++\nkind = "consumer"\n[exposes]\na = "a"\nb = "b"\nc = "c"\n+++\nRoot.\n',
         )
         package = load_package(self.root)
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
@@ -1486,8 +1620,7 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
             """\
             +++
             kind = "consumer"
-            implementation = "self"
-            [exposes]
+                        [exposes]
             default = "default"
             a = "a"
             helper = "helper"
@@ -1495,7 +1628,8 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
             Declaration-only [helper.hidden] and same-file [purpose].
             ## Structure
             ```
-              purpose    private declaration-holder item
+              defines:
+                purpose    private declaration-holder item
             ```
             """,
         )
@@ -1814,9 +1948,9 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
     def test_public_reading_preserves_each_front_and_rebuilds_without_author_roots(self) -> None:
         fronts = {
             "omitted": "",
-            "empty": "+++\nkind = \"consumer\"\nimplementation = \"self\"\nprelude = []\n[use]\n\"helper\" = [\"uses\"]\n+++\n",
-            "selective": "+++\nkind = \"consumer\"\nimplementation = \"self\"\nprelude = [\"module\"]\n+++\n",
-            "use": "+++\nkind = \"consumer\"\nimplementation = \"self\"\nprelude = []\n[use]\n\"helper\" = [\"run\"]\n+++\n",
+            "empty": "+++\nkind = \"consumer\"\nprelude = []\n[use]\n\"helper\" = [\"uses\"]\n+++\n",
+            "selective": "+++\nkind = \"consumer\"\nprelude = [\"module\"]\n+++\n",
+            "use": "+++\nkind = \"consumer\"\nprelude = []\n[use]\n\"helper\" = [\"run\"]\n+++\n",
         }
         statements = {
             "omitted": "[uses]",
@@ -1831,18 +1965,1211 @@ class ExposureCase(PackageFixtures, unittest.TestCase):
                     "api.h.md": front + f"Public {statements[mode]}.\n## Structure\n```\n  open    contract\n```\n",
                     "helper/helper.h.md": "## Structure\n```\n  run    target\n  uses   package-owned target\n```\n",
                 }, modules=("helper",))
+                self.write(
+                    "api.h.md",
+                    (front or '+++\nkind = "consumer"\n+++\n')
+                    + f"Public {statements[mode]}.\n## Structure\n```\n  defines:\n    open    contract\n```\n",
+                )
+                package = load_package(self.root)
                 self.assertEqual([], [str(finding) for finding in self.findings(package)])
                 reading = public_reading(package)
                 for unit in reading.units:
-                    self.assertEqual("0.7.0", unit.edition)
+                    self.assertEqual("0.8.0", unit.edition)
                     self.assertEqual((package.root / unit.path).read_text(encoding="utf-8"), unit.text)
                 api_unit = next(unit for unit in reading.units if unit.path == "api.h.md")
                 self.assertEqual(front, api_unit.text[: len(front)])
                 self.assert_reading_rebuilds(package, reading)
 
         self.make({"demo.h.md": "Old public input.\n"}, modules=(), edition="0.5.0")
-        with self.assertRaisesRegex(ValueError, "0.7.0"):
+        with self.assertRaisesRegex(ValueError, "0.8.0"):
             public_reading(load_package(self.root))
+
+
+class ResponsibilityCase(PackageFixtures, unittest.TestCase):
+    def test_default_defines_open_and_pair_keep_exact_responsibility(self) -> None:
+        package = self.make(
+            {
+                "mod/mod.h.md": """\
+                    +++
+                    kind = "consumer"
+                    +++
+                    Consumer.
+                    ## Structure
+                    ```
+                      defines:
+                        declared    self-contained declaration
+                      required    realization-required behavior
+                      open:
+                        unsettled    genuinely unresolved declaration
+                    ```
+                    """,
+                "mod/mod.body.md": """\
+                    +++
+                    implements = ["default"]
+                    +++
+                    Body.
+                    ## Structure
+                    ```
+                      implements [default]:
+                        required    realization evidence
+                      local    implementation-local item
+                    ```
+                    """,
+            }
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        header = package.module_map["mod"].header
+        body = package.module_map["mod"].body
+        self.assertEqual(
+            [("declared", "defines", None), ("required", None, None), ("unsettled", "open", None)],
+            [(item.name, item.direction, item.impl) for item in header.items],
+        )
+        self.assertEqual(
+            [("required", None, "default"), ("local", None, None)],
+            [(item.name, item.direction, item.impl) for item in body.items],
+        )
+
+    def test_consumer_requires_and_open_items_need_no_owning_body(self) -> None:
+        package = self.make(
+            {
+                "mod/mod.h.md": """\
+                    +++
+                    kind = "consumer"
+                    +++
+                    Consumer.
+                    ## Structure
+                    ```
+                      defines:
+                        declared    self-contained declaration
+                      open:
+                        unsettled    unresolved declaration
+                    ```
+                    ## Flow
+                    ```
+                      open:
+                        possible    unresolved action
+                    ```
+                    ## Rules
+                    ```
+                      requires:
+                        caller    consumer call-site obligation
+                      open:
+                        question    unresolved rule
+                    ```
+                    """
+            }
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        items = package.module_map["mod"].header.items
+        self.assertEqual("requires", next(item for item in items if item.name == "caller").direction)
+        self.assertEqual("open", next(item for item in items if item.name == "possible").direction)
+
+    def test_unmarked_items_in_every_view_require_exactly_one_owning_body(self) -> None:
+        views = {
+            "Structure": "  promised    realization-required declaration\n",
+            "Flow": "  run    implementation-guaranteed action\n",
+            "Rules": "  guaranteed    implementation guarantee\n",
+        }
+        for view, block in views.items():
+            with self.subTest(view=view):
+                body_path = self.root / "mod/mod.body.md"
+                if body_path.exists():
+                    body_path.unlink()
+                header = f'+++\nkind = "consumer"\n+++\nConsumer.\n## {view}\n```\n{block}```\n'
+                # Written as given: the fixture helper would mark an unowned
+                # header's unmarked Structure items `defines:`.
+                self.make({"mod/mod.h.md": "Module.\n"})
+                self.write("mod/mod.h.md", header)
+                package = load_package(self.root)
+                findings = self.findings(package)
+                self.assert_rule(findings, "semantic.implemented", 1)
+                self.assertEqual(
+                    "consumer interface with implementation-required behavior has no explicit owning-body implementation",
+                    findings[0].detail,
+                )
+
+                required_name = {"Structure": "promised", "Flow": "run", "Rules": "guaranteed"}[view]
+                self.make({"mod/mod.h.md": header, "mod/mod.body.md": add_explicit_pairs('+++\nimplements = ["default"]\n+++\nBody.\n', "default", required_name)})
+                self.assertEqual([], [str(finding) for finding in self.findings(load_package(self.root))])
+
+    def test_provider_guarantees_and_consumer_requires_keep_exact_direction(self) -> None:
+        package = self.make(
+            {
+                "mod/mod.h.md": """\
+                    +++
+                    kind = "provider"
+                    +++
+                    Provider.
+                    ## Structure
+                    ```
+                      promised    provider realization-required declaration
+                    ```
+                    ## Flow
+                    ```
+                      run    provider implementation-guaranteed action
+                    ```
+                    ## Rules
+                    ```
+                      requires:
+                        caller    consumer obligation, not a provider implementation guarantee
+                      guaranteed    selected provider implementation guarantee
+                    ```
+                    """
+            }
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        items = package.module_map["mod"].header.items
+        self.assertEqual("requires", next(item for item in items if item.name == "caller").direction)
+        self.assertIsNone(next(item for item in items if item.name == "guaranteed").direction)
+        self.assertIsNone(next(item for item in items if item.name == "run").direction)
+        self.assertIsNone(next(item for item in items if item.name == "promised").direction)
+
+    def test_no_pair_group_holds_a_defines_requires_or_open_item(self) -> None:
+        package = self.make(
+            {
+                "demo.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  thing  realization required\n```\n',
+                "demo.body.md": '+++\nimplements = ["default"]\n+++\nBody.\n## Structure\n```\n  implements [default]:\n  open:\n    thing  both paired and unsettled\n```\n',
+            },
+            modules=(),
+        )
+        self.assertEqual(
+            [
+                f"{PID}::demo.body.md:9: error semantic.responsibility thing: "
+                "an unsettled open item cannot also have a pair"
+            ],
+            [str(finding) for finding in self.findings(package)],
+        )
+        item = package.module_map[""].body.items[0]
+        self.assertEqual(("Structure", "open", "default"), (item.view, item.direction, item.impl))
+
+        (self.root / "demo.body.md").unlink()
+        package = self.make(
+            {
+                "demo.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  open:\n    first  unsettled\n  open:\n    second  also unsettled\n```\n'
+            },
+            modules=(),
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+
+    def test_public_pair_group_conflicts_fail_explicitly(self) -> None:
+        cases = {
+            "defines": (
+                "## Structure\n```\n  implements [api]:\n  defines:\n    run    conflicting self-contained account\n```\n",
+                "a self-contained defines item cannot also have a pair",
+            ),
+            "requires": (
+                "## Rules\n```\n  implements [api]:\n  requires:\n    run    conflicting consumer obligation\n```\n",
+                "a consumer requires item cannot also have a pair",
+            ),
+            "open": (
+                "## Flow\n```\n  implements [api]:\n  open:\n    run    conflicting unsettled action\n```\n",
+                "an unsettled open item cannot also have a pair",
+            ),
+        }
+        for marker, (views, detail) in cases.items():
+            with self.subTest(marker=marker):
+                package = self.make(
+                    {
+                        "mod/api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n## Structure\n```\n  run    contract\n```\n',
+                        "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\nModule.\n' + views,
+                    }
+                )
+                findings = self.findings(package)
+                self.assert_rule(findings, "semantic.responsibility", 1)
+                self.assertEqual(detail, findings[0].detail)
+                source = next(source for source in package.module_map["mod"].files if source.path == "mod/mod.h.md")
+                item = source.items[0]
+                self.assertEqual((marker, "api"), (item.direction, item.impl))
+
+    def test_wrong_view_markers_fail_explicitly(self) -> None:
+        cases = {
+            "Structure": ("requires",),
+            "Flow": ("defines", "requires"),
+            "Rules": ("defines",),
+        }
+        for view, directions in cases.items():
+            for direction in directions:
+                with self.subTest(view=view, direction=direction):
+                    package = self.make(
+                        {
+                            "mod/mod.h.md": (
+                                f'+++\nkind = "provider"\n+++\nProvider.\n## {view}\n```\n'
+                                f'  {direction}:\n    item    wrong-view marker\n```\n'
+                            )
+                        }
+                    )
+                    findings = self.findings(package)
+                    self.assert_rule(findings, "semantic.direction", 1)
+                    self.assertEqual(f"{direction} is not admitted in {view}", findings[0].detail)
+                    item = package.module_map["mod"].header.items[0]
+                    if direction == "defines":
+                        self.assertEqual((None, "defines"), (item.direction, item.opener))
+                    else:
+                        self.assertEqual(direction, item.direction)
+
+
+class NotationCase(PackageFixtures, unittest.TestCase):
+    """One implements key, the default in every view, one pair opener, nothing stacked."""
+
+    def raw(self, files: dict[str, str], *, modules: tuple[str, ...] = ("mod",)) -> Package:
+        """Write source files exactly as given, past the fixture helper's marking."""
+
+        temporary = tempfile.TemporaryDirectory()
+        self.extra_temporaries.append(temporary)
+        root = Path(temporary.name)
+        self.make({}, modules=modules, root=root)
+        for relative, source in files.items():
+            self.write(relative, source, root)
+        return load_package(root)
+
+    def structured(self, findings: list[Finding]) -> list[tuple[str, str, str, int]]:
+        """Return structured findings by file and line, whatever order they sort in."""
+
+        return sorted(
+            ((finding.rule, finding.path, finding.subject, finding.line) for finding in findings),
+            key=lambda record: (record[1], record[3]),
+        )
+
+    def relations(self, package: Package) -> tuple[set[str], dict[tuple[str, str], str], dict[tuple[str, str], list[str]]]:
+        """Return self-implemented paths and each pair's interface and paired item names."""
+
+        checker = _SemanticChecker(package, ())
+        checker.run()
+        names = {
+            id(item): (source.path, item.name)
+            for module in package.modules
+            for source in module.files
+            for item in source.items
+        }
+        self_implemented = {interface.source.path for interface in checker.model.self_implemented}
+        pair_interfaces = {
+            names[identity]: interface.name
+            for (_path, identity), interface in checker.model.pair_interfaces.items()
+        }
+        pair_targets = {
+            names[identity]: [target.name for target in targets]
+            for (_path, identity), targets in checker.model.pair_targets.items()
+        }
+        return self_implemented, pair_interfaces, pair_targets
+
+    def semantics(self, package: Package) -> list[tuple[str, str, str, str]]:
+        """Return semantic findings as rule, path, subject and detail, in printed order."""
+
+        return [
+            (finding.rule, finding.path, finding.subject, finding.detail)
+            for finding in self.findings(package)
+        ]
+
+    def test_retired_direction_openers_are_reported_and_read_as_the_default(self) -> None:
+        header = """\
+            +++
+            kind = "consumer"
+            +++
+            Consumer.
+            ## Structure
+            ```
+              implements:
+                required    realization-required declaration
+            ```
+            ## Rules
+            ```
+              ensures:
+                guaranteed    implementation guarantee
+              ensures:
+                second    another retired line
+            ```
+            """
+        package = self.raw({"mod/mod.h.md": header, "mod/mod.body.md": add_explicit_pairs('+++\nimplements = ["default"]\n+++\nBody.\n', "default", "required", "guaranteed", "second")})
+        self.assertEqual(
+            [
+                ("notation.retired-opener", "mod/mod.h.md", "implements", 7),
+                ("notation.retired-opener", "mod/mod.h.md", "ensures", 12),
+                ("notation.retired-opener", "mod/mod.h.md", "ensures", 14),
+            ],
+            self.structured(package.findings),
+        )
+        self.assertEqual(
+            [("required", None, None), ("guaranteed", None, None), ("second", None, None)],
+            [(item.name, item.direction, item.impl) for item in package.module_map["mod"].header.items],
+        )
+        self.assertEqual([], self.semantics(package))
+
+        # Read as the default, the items are implementation-required.
+        (package.root / "mod/mod.body.md").unlink()
+        package = load_package(package.root)
+        self.assertEqual(
+            [(
+                "semantic.implemented",
+                "mod/mod.h.md",
+                "mod",
+                "consumer interface with implementation-required behavior has no explicit owning-body implementation",
+            )],
+            self.semantics(package),
+        )
+
+    def test_retired_pair_opener_and_its_stacked_ensures_read_as_one_pair(self) -> None:
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  thing    contract\n```\n',
+                "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\nBody.\n## Structure\n```\n  impl [default]:\n  ensures:\n    thing    pair evidence\n```\n',
+            }
+        )
+        self.assertEqual(
+            [
+                ("notation.retired-opener", "mod/mod.body.md", "impl [default]", 7),
+                ("notation.retired-opener", "mod/mod.body.md", "ensures", 8),
+            ],
+            self.structured(package.findings),
+        )
+        body = package.module_map["mod"].body
+        self.assertEqual([("thing", None, "default")], [(item.name, item.direction, item.impl) for item in body.items])
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        self_implemented, pair_interfaces, pair_targets = self.relations(package)
+        self.assertEqual(set(), self_implemented)
+        self.assertEqual({("mod/mod.body.md", "thing"): "mod"}, pair_interfaces)
+        self.assertEqual({("mod/mod.body.md", "thing"): ["thing"]}, pair_targets)
+
+    def test_retired_key_is_reported_once_and_read_as_self_implementation(self) -> None:
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    self-contained declaration\n  required    realization-required declaration\n```\n## Flow\n```\n  run    public algorithm\n```\n## Rules\n```\n  guarantee    public what and how\n```\n',
+            }
+        )
+        self.assertEqual(
+            [
+                ("notation.retired-key", "mod/mod.h.md", "implementation", 3),
+                ("notation.retired-opener", "mod/mod.h.md", "defines", 8),
+            ],
+            self.structured(package.findings),
+        )
+        items = package.module_map["mod"].header.items
+        self.assertEqual(
+            [("declared", None, "defines"), ("required", None, None), ("run", None, None), ("guarantee", None, None)],
+            [(item.name, item.direction, item.opener) for item in items],
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        self.assertEqual(({"mod/mod.h.md"}, {}, {}), self.relations(package))
+
+        package = self.raw(
+            {"mod/mod.h.md": '+++\nkind = "consumer"\nimplementation = "body"\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    self-contained\n```\n'}
+        )
+        self.assertEqual(
+            [("notation.retired-key", "mod/mod.h.md", "implementation", 3)],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual((set(), {}, {}), self.relations(package))
+
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n',
+                "mod/mod.body.md": '+++\nimplementation = "self"\n+++\nBody.\n',
+            }
+        )
+        self.assertEqual(
+            [("notation.retired-key", "mod/mod.body.md", "implementation", 2)],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+
+        package = self.raw({"mod/mod.h.md": '+++\nkind = "provider"\nimplementation = "self"\n+++\nProvider.\n'})
+        self.assertEqual(
+            [("notation.retired-key", "mod/mod.h.md", "implementation", 3)],
+            self.structured(package.findings),
+        )
+        self.assertEqual(
+            [(
+                "semantic.implemented",
+                "mod/mod.h.md",
+                "mod",
+                "a provider interface cannot declare self implementation",
+            )],
+            self.semantics(package),
+        )
+
+    def test_self_implementation_by_own_name_in_a_header_and_a_private_header(self) -> None:
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n## Structure\n```\n  thing    what and how\n```\n## Flow\n```\n  run    public algorithm\n```\n## Rules\n```\n  guarantee    public what and how\n```\n',
+                "mod/api.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\nNamed self interface.\n## Structure\n```\n  named    what and how\n```\n',
+                "mod/secret.private.h.md": '+++\nkind = "consumer"\nimplements = ["secret"]\n+++\nPrivate self interface.\n## Structure\n```\n  hidden    what and how\n```\n',
+                "mod/provider.h.md": '+++\nkind = "provider"\n+++\nProvider.\n## Structure\n```\n  supplied    contract\n```\n',
+                "mod/both.h.md": add_explicit_pairs('+++\nkind = "consumer"\nimplements = ["both", "provider"]\n+++\nSelf and provider.\n## Structure\n```\n  mapped    what and how\n```\n', "provider", "supplied"),
+            }
+        )
+        self.assertEqual([], self.structured(package.findings))
+        self.assertEqual([], self.semantics(package))
+        self_implemented, _pair_interfaces, _pair_targets = self.relations(package)
+        self.assertEqual(
+            {"mod/mod.h.md", "mod/api.h.md", "mod/secret.private.h.md", "mod/both.h.md"},
+            self_implemented,
+        )
+        checker = _SemanticChecker(package, ())
+        checker.run()
+        self.assertEqual(
+            ["provider"],
+            [interface.name for interface in checker.model.by_source["mod/both.h.md"].implements],
+        )
+
+    def test_implements_entries_that_name_another_consumer_or_repeat_are_errors(self) -> None:
+        package = self.raw(
+            {
+                "mod/api.h.md": '+++\nkind = "consumer"\n+++\nAnother consumer.\n',
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\nConsumer.\n',
+            }
+        )
+        self.assertEqual([], self.structured(package.findings))
+        self.assertEqual(
+            [(
+                "semantic.implementable",
+                "mod/mod.h.md",
+                "api",
+                "an interface implements only a declared provider interface or itself",
+            )],
+            self.semantics(package),
+        )
+        self.assertEqual((set(), {}, {}), self.relations(package))
+
+        package = self.raw(
+            {"mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default", "default"]\n+++\nConsumer.\n'}
+        )
+        self.assertEqual(
+            [(
+                "semantic.implementable",
+                "mod/mod.h.md",
+                "default",
+                "implements lists the same entry more than once",
+            )],
+            self.semantics(package),
+        )
+        self.assertEqual(({"mod/mod.h.md"}, {}, {}), self.relations(package))
+
+        package = self.raw(
+            {
+                "mod/api.h.md": '+++\nkind = "provider"\n+++\nProvider.\n## Structure\n```\n  run    contract\n```\n',
+                "mod/mod.h.md": '+++\nkind = "provider"\nimplements = ["api"]\n+++\nProvider.\n## Structure\n```\n  implements [api]:\n    run    mapping\n```\n',
+            }
+        )
+        self.assertEqual(
+            [
+                ("semantic.provider-purity", "mod/mod.h.md", "api", "a provider interface cannot contain implementation pairs"),
+                ("semantic.provider-purity", "mod/mod.h.md", "api", "a provider interface implements nothing"),
+            ],
+            self.semantics(package),
+        )
+
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n## Structure\n```\n  thing    what and how\n```\n',
+                "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\nBody.\n',
+            }
+        )
+        self.assertEqual(
+            [(
+                "semantic.implemented",
+                "mod/mod.h.md",
+                "mod",
+                "self-implementing consumer interface also has an owning-body implementation",
+            )],
+            self.semantics(package),
+        )
+
+    def test_defines_stands_in_an_ordinary_interfaces_structure_alone(self) -> None:
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  thing    contract\n```\n',
+                "mod/mod.body.md": add_explicit_pairs('+++\nimplements = ["default"]\n+++\nBody.\n## Structure\n```\n  defines:\n    local    implementation-local definition\n```\n', "default", "thing"),
+            }
+        )
+        self.assertEqual(
+            [("notation.retired-opener", "mod/mod.body.md", "defines", 7)],
+            self.structured(package.findings),
+        )
+        self.assertEqual(
+            [("local", None, "defines"), ("thing", None, None)],
+            [(item.name, item.direction, item.opener) for item in package.module_map["mod"].body.items],
+        )
+        self.assertEqual([], self.semantics(package))
+
+        package = self.raw(
+            {"mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    invalid in a self interface\n```\n'}
+        )
+        self.assertEqual(
+            [("notation.retired-opener", "mod/mod.h.md", "defines", 8)],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual(
+            [("declared", None, "defines")],
+            [(item.name, item.direction, item.opener) for item in package.module_map["mod"].header.items],
+        )
+
+        package = self.raw(
+            {"mod/mod.h.md": '+++\nkind = "provider"\n+++\nProvider.\n## Flow\n```\n  defines:\n    run    invalid declaration marker\n```\n'}
+        )
+        self.assertEqual(
+            [("semantic.direction", "mod/mod.h.md", "run", "defines is not admitted in Flow")],
+            self.semantics(package),
+        )
+        self.assertEqual(
+            [("run", None, "defines")],
+            [(item.name, item.direction, item.opener) for item in package.module_map["mod"].header.items],
+        )
+
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    self-contained declaration\n```\n',
+                "mod/secret.private.h.md": '+++\nkind = "consumer"\n+++\nPrivate.\n## Structure\n```\n  defines:\n    hidden    self-contained declaration\n```\n',
+            }
+        )
+        self.assertEqual([], self.structured(package.findings))
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual(
+            [("declared", "defines", None), ("hidden", "defines", None)],
+            [
+                (item.name, item.direction, item.opener)
+                for module in package.modules
+                if module.path == "mod"
+                for source in module.files
+                for item in source.items
+            ],
+        )
+
+    def test_defines_in_a_self_interface_declared_by_implements_is_one_retired_opener(self) -> None:
+        three = (
+            "## Structure\n```\n  defines:\n"
+            "    alpha    first declaration\n    beta     second declaration\n    gamma    third declaration\n```\n"
+        )
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n' + three,
+                "mod/api.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\nNamed.\n' + three,
+                "mod/secret.private.h.md": '+++\nkind = "consumer"\nimplements = ["secret"]\n+++\nPrivate.\n' + three,
+                "mod/aliased.h.md": '+++\nkind = "consumer"\nimplements = ["me"]\n[aliases]\nme = "mod.aliased"\n+++\nAliased.\n' + three,
+            }
+        )
+        paths = ["mod/aliased.h.md", "mod/api.h.md", "mod/mod.h.md", "mod/secret.private.h.md"]
+        lines = {"mod/aliased.h.md": 10}
+        self.assertEqual(
+            [("notation.retired-opener", path, "defines", lines.get(path, 8)) for path in paths],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual(
+            {
+                path: [("alpha", None, None, "defines"), ("beta", None, None, "defines"), ("gamma", None, None, "defines")]
+                for path in paths
+            },
+            {
+                source.path: [(item.name, item.direction, item.impl, item.opener) for item in source.items]
+                for module in package.modules
+                for source in module.files
+                if source.path in paths
+            },
+        )
+        self_implemented, pair_interfaces, pair_targets = self.relations(package)
+        self.assertEqual(set(paths), self_implemented)
+        self.assertEqual(({}, {}), (pair_interfaces, pair_targets))
+
+        # A baseline in the same spelling is read as the default and contributes nothing.
+        baseline = load_package(package.root, baseline=True)
+        self.assertEqual([], self.structured(baseline.findings))
+        self.assertEqual([], [str(finding) for finding in semantic_findings(baseline)])
+        self.assertEqual(
+            [("alpha", None, "defines"), ("beta", None, "defines"), ("gamma", None, "defines")],
+            [(item.name, item.direction, item.opener) for item in baseline.module_map["mod"].header.items],
+        )
+        self.assertEqual(
+            [("notation.retired-opener", path, "defines", lines.get(path, 8)) for path in paths],
+            self.structured(check_package(package, baseline)),
+        )
+
+        # The retired key's spelling is reported the same way, once per line.
+        package = self.raw(
+            {"mod/mod.h.md": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n' + three}
+        )
+        self.assertEqual(
+            [
+                ("notation.retired-key", "mod/mod.h.md", "implementation", 3),
+                ("notation.retired-opener", "mod/mod.h.md", "defines", 8),
+            ],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+
+    def test_defines_outside_structure_in_a_self_interface_is_one_retired_opener(self) -> None:
+        blocks = {
+            "Flow": "## Flow\n```\n  defines:\n    alpha    first action\n    beta     second action\n    gamma    third action\n```\n",
+            "Rules": "## Rules\n```\n  defines:\n    alpha    first rule\n    beta     second rule\n    gamma    third rule\n```\n",
+        }
+        fronts = {
+            "implements": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n',
+            "retired key": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n',
+        }
+        retired_key = (
+            "mod/mod.h.md:3: error notation.retired-key implementation: retired front-matter key; "
+            "a header or private header declares self implementation by naming its own interface in implements"
+        )
+        retired_opener = (
+            "mod/mod.h.md:8: error notation.retired-opener defines: line 8: retired opener in a self "
+            "interface or a body; remove the line and leave its items unmarked"
+        )
+        for view, block in blocks.items():
+            for spelling, front in fronts.items():
+                with self.subTest(view=view, self_implementation=spelling):
+                    package = self.raw({"mod/mod.h.md": front + block})
+                    expected = [retired_key, retired_opener] if spelling == "retired key" else [retired_opener]
+                    self.assertEqual(expected, [str(finding) for finding in package.findings])
+                    self.assertEqual([], self.semantics(package))
+                    self.assertEqual(expected, [str(finding) for finding in check_package(package)])
+                    self.assertEqual(
+                        [(name, None, None, "defines") for name in ("alpha", "beta", "gamma")],
+                        [
+                            (item.name, item.direction, item.impl, item.opener)
+                            for item in package.module_map["mod"].header.items
+                        ],
+                    )
+                    self.assertEqual(({"mod/mod.h.md"}, {}, {}), self.relations(package))
+
+    def test_defines_outside_structure_is_retired_in_every_self_interface_and_in_a_dependency(self) -> None:
+        flow = "## Flow\n```\n  defines:\n    alpha    first action\n    beta     second action\n    gamma    third action\n```\n"
+        rules = "## Rules\n```\n  defines:\n    alpha    first rule\n    beta     second rule\n    gamma    third rule\n```\n"
+        package = self.raw(
+            {
+                "demo.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nRoot.\n' + rules,
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["mod.default"]\n+++\nConsumer.\n' + flow,
+                "mod/api.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\nNamed.\n' + rules,
+                "mod/secret.private.h.md": '+++\nkind = "consumer"\nimplements = ["me"]\n[aliases]\nme = "mod.secret"\n+++\nPrivate.\n' + flow,
+                "mod/both.h.md": '+++\nkind = "consumer"\nimplementation = "self"\nimplements = ["both"]\n+++\nBoth.\n' + rules,
+            }
+        )
+        paths = ["demo.h.md", "mod/api.h.md", "mod/both.h.md", "mod/mod.h.md", "mod/secret.private.h.md"]
+        expected = [
+            ("notation.retired-opener", "demo.h.md", "defines", 8),
+            ("notation.retired-opener", "mod/api.h.md", "defines", 8),
+            ("notation.retired-key", "mod/both.h.md", "implementation", 3),
+            ("notation.retired-opener", "mod/both.h.md", "defines", 9),
+            ("notation.retired-opener", "mod/mod.h.md", "defines", 8),
+            ("notation.retired-opener", "mod/secret.private.h.md", "defines", 10),
+        ]
+        self.assertEqual(expected, self.structured(package.findings))
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual(expected, self.structured(check_package(package)))
+        self.assertEqual(
+            {path: [(name, None, None, "defines") for name in ("alpha", "beta", "gamma")] for path in paths},
+            {
+                source.path: [(item.name, item.direction, item.impl, item.opener) for item in source.items]
+                for module in package.modules
+                for source in module.files
+                if source.path in paths
+            },
+        )
+        self_implemented, pair_interfaces, pair_targets = self.relations(package)
+        self.assertEqual(set(paths), self_implemented)
+        self.assertEqual(({}, {}), (pair_interfaces, pair_targets))
+
+        # A supplied dependency's own self interface is read the same way.
+        dependency = self.dependency(
+            "base", {"self.h.md": '+++\nkind = "consumer"\nimplements = ["self"]\n+++\nSelf.\n' + flow}
+        )
+        self.write(
+            "package.quoll.toml",
+            f'id = "{PID}"\nedition = "0.8.0"\ndescription = "Demo."\n'
+            'dependencies = ["pkg:quoll/example.com/base@v1.0.0"]\n',
+            package.root,
+        )
+        package = load_package(package.root)
+        self.assertEqual([], self.findings(package, dependency))
+        self.assertEqual(
+            [*expected, ("notation.retired-opener", "self.h.md", "defines", 8)],
+            self.structured(check_package(package, dependency_packages=(dependency,))),
+        )
+
+    def test_defines_outside_structure_outside_a_self_interface_keeps_its_reading(self) -> None:
+        blocks = {
+            "Flow": "## Flow\n```\n  defines:\n    alpha    first action\n    beta     second action\n    gamma    third action\n```\n",
+            "Rules": "## Rules\n```\n  defines:\n    alpha    first rule\n    beta     second rule\n    gamma    third rule\n```\n",
+        }
+        header = '+++\nkind = "consumer"\n+++\nConsumer.\n'
+        body = '+++\nimplements = ["default"]\n+++\nBody.\n'
+        default = [(name, None, None, "defines") for name in ("alpha", "beta", "gamma")]
+        for view, block in blocks.items():
+            with self.subTest(view=view, source="an interface that is not self"):
+                package = self.raw({"mod/mod.h.md": header + block, "mod/mod.body.md": add_explicit_pairs(body, "default", "alpha", "beta", "gamma")})
+                self.assertEqual([], self.structured(package.findings))
+                self.assertEqual(
+                    [
+                        ("semantic.direction", "mod/mod.h.md", name, f"defines is not admitted in {view}")
+                        for name in ("alpha", "beta", "gamma")
+                    ],
+                    self.semantics(package),
+                )
+                self.assertEqual(
+                    default,
+                    [
+                        (item.name, item.direction, item.impl, item.opener)
+                        for item in package.module_map["mod"].header.items
+                    ],
+                )
+            with self.subTest(view=view, source="a body"):
+                # In a body `defines:` is retired notation in every view: one error
+                # per opener line, its items read as the default, and no per-item
+                # finding.
+                package = self.raw({"mod/mod.h.md": header, "mod/mod.body.md": body + block})
+                self.assertEqual(
+                    [("notation.retired-opener", "mod/mod.body.md", "defines", 7)],
+                    self.structured(package.findings),
+                )
+                self.assertEqual([], self.semantics(package))
+                self.assertEqual(
+                    default,
+                    [
+                        (item.name, item.direction, item.impl, item.opener)
+                        for item in package.module_map["mod"].body.items
+                    ],
+                )
+
+        # Structure is unchanged: admitted in an ordinary interface, retired
+        # notation in a self interface, in either spelling, and in a body.
+        structure = "## Structure\n```\n  defines:\n    alpha    first declaration\n    beta     second declaration\n    gamma    third declaration\n```\n"
+        package = self.raw({"mod/mod.h.md": header + structure})
+        self.assertEqual([], self.structured(package.findings))
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual(
+            [(name, "defines", None, None) for name in ("alpha", "beta", "gamma")],
+            [(item.name, item.direction, item.impl, item.opener) for item in package.module_map["mod"].header.items],
+        )
+        fronts = {
+            "implements": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n',
+            "retired key": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n',
+        }
+        for spelling, front in fronts.items():
+            with self.subTest(view="Structure", self_implementation=spelling):
+                package = self.raw({"mod/mod.h.md": front + structure})
+                expected = [("notation.retired-opener", "mod/mod.h.md", "defines", 8)]
+                if spelling == "retired key":
+                    expected.insert(0, ("notation.retired-key", "mod/mod.h.md", "implementation", 3))
+                self.assertEqual(expected, self.structured(package.findings))
+                self.assertEqual([], self.semantics(package))
+                self.assertEqual(
+                    default,
+                    [
+                        (item.name, item.direction, item.impl, item.opener)
+                        for item in package.module_map["mod"].header.items
+                    ],
+                )
+        package = self.raw({"mod/mod.h.md": header, "mod/mod.body.md": body + structure})
+        self.assertEqual(
+            [("notation.retired-opener", "mod/mod.body.md", "defines", 7)],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+
+    def test_an_ordinary_interface_including_a_self_interface_needs_no_owning_body(self) -> None:
+        secret = '+++\nkind = "consumer"\nimplements = ["secret"]\n+++\nPrivate.\n## Structure\n```\n  hidden    what and how\n```\n'
+        consumer = '+++\nkind = "consumer"\nincludes = ["secret"]\n+++\nConsumer.\n'
+        body = '+++\nimplements = ["default"]\n+++\nBody.\n'
+        no_body = "consumer interface with implementation-required behavior has no explicit owning-body implementation"
+        cases = {
+            "included items only": (consumer, [], []),
+            "own defines item": (
+                consumer + "## Structure\n```\n  defines:\n    own    a self-contained declaration of its own\n```\n",
+                [],
+                [],
+            ),
+            "own unmarked item": (
+                consumer + "## Structure\n```\n  own    a declaration of its own that an implementation must supply\n```\n",
+                [],
+                [("semantic.implemented", "mod/mod.h.md", "mod", no_body)],
+            ),
+            "owning body": (consumer, [("mod/mod.body.md", body)], []),
+        }
+        for label, (header, extra, expected) in cases.items():
+            with self.subTest(label=label):
+                package = self.raw({"mod/mod.h.md": header, "mod/secret.private.h.md": secret, **dict(extra)})
+                self.assertEqual([], self.structured(package.findings))
+                self.assertEqual(expected, self.semantics(package))
+
+        # An ordinary included interface with unmarked items is unaffected.
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nincludes = ["base"]\n+++\nConsumer.\n',
+                "mod/base.h.md": '+++\nkind = "consumer"\n+++\nBase.\n## Structure\n```\n  shared    realization-required declaration\n```\n',
+            }
+        )
+        self.assertEqual(
+            [
+                ("semantic.implemented", "mod/base.h.md", "base", no_body),
+                ("semantic.implemented", "mod/mod.h.md", "mod", no_body),
+            ],
+            self.semantics(package),
+        )
+
+        # A self interface including a self interface is clean.
+        package = self.raw(
+            {
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\nincludes = ["secret"]\n+++\nConsumer.\n',
+                "mod/secret.private.h.md": secret,
+            }
+        )
+        self.assertEqual([], self.structured(package.findings))
+        self.assertEqual([], self.semantics(package))
+
+        # The retired spelling of the included self interface yields only its retired errors.
+        package = self.raw(
+            {
+                "mod/mod.h.md": consumer,
+                "mod/secret.private.h.md": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nPrivate.\n## Structure\n```\n  defines:\n    hidden    what and how\n```\n',
+            }
+        )
+        self.assertEqual(
+            [
+                ("notation.retired-key", "mod/secret.private.h.md", "implementation", 3),
+                ("notation.retired-opener", "mod/secret.private.h.md", "defines", 8),
+            ],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+
+    def test_a_retired_pair_opener_stacked_with_a_marker_reads_as_the_marker_alone(self) -> None:
+        header = (
+            '+++\nkind = "consumer"\n+++\nConsumer.\n'
+            "## Structure\n```\n  open:\n    thing    contract\n```\n"
+            "## Flow\n```\n  open:\n    run    action\n```\n"
+            "## Rules\n```\n  open:\n    caller    consumer obligation\n```\n"
+        )
+        stacks = {
+            "pair over requires": (
+                "Rules",
+                "  impl [default]:\n  requires:\n    caller    pair evidence\n",
+                [("notation.retired-opener", "mod/mod.body.md", "impl [default]", 7)],
+                ("requires", None, None),
+            ),
+            "requires over pair": (
+                "Rules",
+                "  requires:\n  impl [default]:\n    caller    pair evidence\n",
+                [("notation.retired-opener", "mod/mod.body.md", "impl [default]", 8)],
+                ("requires", None, None),
+            ),
+            "pair over open": (
+                "Flow",
+                "  impl [default]:\n  open:\n    run    pair evidence\n",
+                [("notation.retired-opener", "mod/mod.body.md", "impl [default]", 7)],
+                ("open", None, None),
+            ),
+            "open over pair": (
+                "Flow",
+                "  open:\n  impl [default]:\n    run    pair evidence\n",
+                [("notation.retired-opener", "mod/mod.body.md", "impl [default]", 8)],
+                ("open", None, None),
+            ),
+            "pair over defines": (
+                "Structure",
+                "  impl [default]:\n  defines:\n    thing    pair evidence\n",
+                [
+                    ("notation.retired-opener", "mod/mod.body.md", "impl [default]", 7),
+                    ("notation.retired-opener", "mod/mod.body.md", "defines", 8),
+                ],
+                (None, None, "defines"),
+            ),
+        }
+        for label, (view, block, retired, shape) in stacks.items():
+            with self.subTest(stack=label):
+                package = self.raw(
+                    {
+                        "mod/mod.h.md": header,
+                        "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\nBody.\n'
+                        + f"## {view}\n```\n{block}```\n",
+                    }
+                )
+                self.assertEqual(retired, self.structured(package.findings))
+                self.assertEqual([], self.semantics(package))
+                item = package.module_map["mod"].body.items[0]
+                self.assertEqual(shape, (item.direction, item.impl, item.opener))
+                self.assertEqual((set(), {}, {}), self.relations(package))
+
+        # A retired pair opener stacked with a retired marker still reads as the pair alone.
+        package = self.raw(
+            {
+                "mod/mod.h.md": header,
+                "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\nBody.\n'
+                + "## Rules\n```\n  impl [default]:\n  ensures:\n    caller    pair evidence\n```\n",
+            }
+        )
+        self.assertEqual(
+            [
+                ("notation.retired-opener", "mod/mod.body.md", "impl [default]", 7),
+                ("notation.retired-opener", "mod/mod.body.md", "ensures", 8),
+            ],
+            self.structured(package.findings),
+        )
+        self.assertEqual([], self.semantics(package))
+        self.assertEqual(
+            [("caller", None, "default")],
+            [(item.name, item.direction, item.impl) for item in package.module_map["mod"].body.items],
+        )
+        _self_implemented, pair_interfaces, pair_targets = self.relations(package)
+        self.assertEqual({("mod/mod.body.md", "caller"): "mod"}, pair_interfaces)
+        self.assertEqual({("mod/mod.body.md", "caller"): ["caller"]}, pair_targets)
+
+        # A current pair opener stacked with a marker stays an error.
+        package = self.raw(
+            {
+                "mod/api.h.md": '+++\nkind = "provider"\n+++\nProvider.\n## Flow\n```\n  run    contract\n```\n',
+                "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\nConsumer.\n'
+                + "## Flow\n```\n  implements [api]:\n  open:\n    run    conflicting accounts\n```\n",
+            }
+        )
+        self.assertEqual(
+            [("semantic.responsibility", "mod/mod.h.md", "run", "an unsettled open item cannot also have a pair")],
+            self.semantics(package),
+        )
+        item = next(
+            item
+            for source in package.module_map["mod"].files
+            if source.path == "mod/mod.h.md"
+            for item in source.items
+        )
+        self.assertEqual(("open", "api"), (item.direction, item.impl))
+
+    def test_pair_opener_stands_in_every_view_of_a_body_and_a_public_header(self) -> None:
+        for view in ("Structure", "Flow", "Rules"):
+            with self.subTest(owner="body", view=view):
+                package = self.raw(
+                    {
+                        "mod/mod.h.md": f'+++\nkind = "consumer"\n+++\nConsumer.\n## {view}\n```\n  run    contract\n```\n',
+                        "mod/mod.body.md": f'+++\nimplements = ["default"]\n+++\nBody.\n## {view}\n```\n  implements [default]:\n    run    pair evidence\n```\n',
+                    }
+                )
+                self.assertEqual([], self.structured(package.findings))
+                self.assertEqual([], self.semantics(package))
+                body = package.module_map["mod"].body
+                self.assertEqual(
+                    [("run", None, "default", view)],
+                    [(item.name, item.direction, item.impl, item.view) for item in body.items],
+                )
+                self_implemented, pair_interfaces, pair_targets = self.relations(package)
+                self.assertEqual(set(), self_implemented)
+                self.assertEqual({("mod/mod.body.md", "run"): "mod"}, pair_interfaces)
+                self.assertEqual({("mod/mod.body.md", "run"): ["run"]}, pair_targets)
+
+            with self.subTest(owner="public header", view=view):
+                package = self.raw(
+                    {
+                        "mod/api.h.md": f'+++\nkind = "provider"\n+++\nProvider.\n## {view}\n```\n  run    contract\n```\n',
+                        "mod/mod.h.md": f'+++\nkind = "consumer"\nimplements = ["api"]\n+++\nConsumer.\n## {view}\n```\n  implements [api]:\n    run    mapping\n```\n',
+                    }
+                )
+                self.assertEqual([], self.structured(package.findings))
+                self.assertEqual([], self.semantics(package))
+                source = next(source for source in package.module_map["mod"].files if source.path == "mod/mod.h.md")
+                self.assertEqual(
+                    [("run", None, "api", view)],
+                    [(item.name, item.direction, item.impl, item.view) for item in source.items],
+                )
+                self_implemented, pair_interfaces, pair_targets = self.relations(package)
+                self.assertEqual(set(), self_implemented)
+                self.assertEqual({("mod/mod.h.md", "run"): "api"}, pair_interfaces)
+                self.assertEqual({("mod/mod.h.md", "run"): ["run"]}, pair_targets)
+
+    def test_a_baseline_in_the_retired_notation_contributes_no_finding(self) -> None:
+        retired = {
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    self-contained declaration\n```\n## Flow\n```\n  run    public algorithm\n```\n',
+            "mod/other.h.md": '+++\nkind = "consumer"\n+++\nOther.\n## Structure\n```\n  implements:\n    thing    realization required\n```\n## Rules\n```\n  ensures:\n    guarantee    implementation guarantee\n```\n',
+            "mod/other.body.md": '+++\nimplements = ["other"]\n+++\nBody.\n## Structure\n```\n  impl [other]:\n    thing    pair evidence\n```\n## Rules\n```\n  impl [other]:\n  ensures:\n    guarantee    pair evidence\n```\n',
+        }
+        migrated = {
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n## Structure\n```\n  declared    self-contained declaration\n```\n## Flow\n```\n  run    public algorithm\n```\n',
+            "mod/other.h.md": '+++\nkind = "consumer"\n+++\nOther.\n## Structure\n```\n  thing    realization required\n```\n## Rules\n```\n  guarantee    implementation guarantee\n```\n',
+            "mod/other.body.md": '+++\nimplements = ["other"]\n+++\nBody.\n## Structure\n```\n  implements [other]:\n    thing    pair evidence\n```\n## Rules\n```\n  implements [other]:\n    guarantee    pair evidence\n```\n',
+        }
+        temporary = tempfile.TemporaryDirectory()
+        self.extra_temporaries.append(temporary)
+        baseline_root = Path(temporary.name)
+        self.make(retired, root=baseline_root, modules=("mod",))
+        for relative, source in retired.items():
+            self.write(relative, source, baseline_root)
+        baseline = load_package(baseline_root, baseline=True)
+        self.assertEqual([], self.structured(baseline.findings))
+        self.assertEqual([], [str(finding) for finding in semantic_findings(baseline)])
+
+        current = self.raw(migrated)
+        self.assertEqual([], [str(finding) for finding in check_package(current, baseline)])
+
+        # A current tree still in the retired notation is not silenced by it.
+        unmigrated = self.raw(retired)
+        self.assertEqual(
+            [
+                ("notation.retired-key", "mod/mod.h.md", "implementation", 3),
+                ("notation.retired-opener", "mod/mod.h.md", "defines", 8),
+                ("notation.retired-opener", "mod/other.body.md", "impl [other]", 7),
+                ("notation.retired-opener", "mod/other.body.md", "impl [other]", 12),
+                ("notation.retired-opener", "mod/other.body.md", "ensures", 13),
+                ("notation.retired-opener", "mod/other.h.md", "implements", 7),
+                ("notation.retired-opener", "mod/other.h.md", "ensures", 12),
+            ],
+            self.structured(check_package(unmigrated, baseline)),
+        )
+
+
+class RequiredPairCompletenessCase(PackageFixtures, unittest.TestCase):
+    def test_owning_body_requires_every_unmarked_standard_item_but_not_exceptions(self) -> None:
+        header = """\
+            +++
+            kind = "consumer"
+            +++
+            Consumer.
+            ## Structure
+            ```
+              paired     explicitly accounted
+              required   missing account
+              defines:
+                declared    self-contained
+              open:
+                pending    unsettled
+            ```
+            ## Flow
+            ```
+              run    missing action account
+              open:
+                possible    unsettled action
+            ```
+            ## Rules
+            ```
+              guaranteed    missing guarantee account
+              requires:
+                caller    consumer obligation
+            ```
+            ## Vendor View
+            ```
+              opaque    no standard pair responsibility
+            ```
+            """
+        body = """\
+            +++
+            implements = ["default"]
+            +++
+            Body.
+            ## Structure
+            ```
+              implements [default]:
+                paired    explicit account
+            ```
+            """
+        package = self.make({"mod/mod.h.md": header, "mod/mod.body.md": body})
+        findings = self.findings(package)
+        self.assertEqual(
+            {"guaranteed", "required", "run"},
+            {finding.subject for finding in findings if finding.rule == "semantic.paired"},
+        )
+        self.assertEqual(3, len(findings), [str(finding) for finding in findings])
+        self.assertTrue(all("owning body of mod" in finding.detail for finding in findings))
+
+        complete = body.replace(
+            "                paired    explicit account\n",
+            "                paired      explicit account\n"
+            "                required    supplied account\n"
+            "                run         supplied action account\n"
+            "                guaranteed  supplied guarantee account\n",
+        )
+        package = self.make({"mod/mod.h.md": header, "mod/mod.body.md": complete})
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+
+    def test_public_consumer_requires_each_provider_item_across_distinct_providers(self) -> None:
+        providers = {
+            "mod/api.h.md": """\
+                +++
+                kind = "provider"
+                +++
+                API.
+                ## Structure
+                ```
+                  run    required promise
+                  defines:
+                    declared    self-contained
+                  open:
+                    pending    unsettled
+                ```
+                ## Rules
+                ```
+                  requires:
+                    caller    consumer obligation
+                ```
+                ## Vendor View
+                ```
+                  opaque    no standard pair responsibility
+                ```
+                """,
+            "mod/other.h.md": '+++\nkind = "provider"\n+++\nOther.\n## Structure\n```\n  run    required promise\n```\n',
+        }
+        consumer = """\
+            +++
+            kind = "consumer"
+            implements = ["api", "other"]
+            +++
+            Consumer.
+            ## Structure
+            ```
+              implements [api]:
+                run    explicit api account
+            ```
+            """
+        package = self.make({**providers, "mod/mod.h.md": consumer})
+        findings = self.findings(package)
+        self.assertEqual(
+            [("semantic.paired", "run")],
+            [(finding.rule, finding.subject) for finding in findings],
+            [str(finding) for finding in findings],
+        )
+        self.assertIn("consumer interface mod", findings[0].detail)
+
+        complete = consumer.replace(
+            "                run    explicit api account\n",
+            "                run    explicit api account\n"
+            "              implements [other]:\n"
+            "                run    explicit other account\n",
+        )
+        package = self.make({**providers, "mod/mod.h.md": complete})
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+
+    def test_self_included_self_action_free_and_complete_qualified_pairs_need_none(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nSelf.\n## Flow\n```\n  run    self supplied algorithm\n```\n',
+        })
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+
+        package = self.make({
+            "mod/mod.h.md": '+++\nkind = "consumer"\nincludes = ["secret"]\n+++\nConsumer.\n',
+            "mod/secret.private.h.md": '+++\nkind = "consumer"\nimplements = ["secret"]\n+++\nSelf secret.\n## Structure\n```\n  hidden    included self-supplied item\n```\n',
+            "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\nBody with no required local items.\n',
+        })
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+
+        package = self.make({
+            "mod/mod.h.md": """\
+                +++
+                kind = "consumer"
+                +++
+                Action-free consumer.
+                ## Structure
+                ```
+                  defines:
+                    declared    self-contained
+                  open:
+                    pending    unsettled
+                ```
+                ## Rules
+                ```
+                  requires:
+                    caller    consumer obligation
+                ```
+                ## Vendor View
+                ```
+                  opaque    no standard responsibility
+                ```
+                """,
+        })
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
 
 
 class RelationCase(PackageFixtures, unittest.TestCase):
@@ -1947,7 +3274,7 @@ class RelationCase(PackageFixtures, unittest.TestCase):
             "mod/mod.body.md": """\
                 ## Flow
                 ```
-                  impl [api]:
+                  implements [api]:
                     run    implementation
                 ```
                 """,
@@ -1960,21 +3287,22 @@ class RelationCase(PackageFixtures, unittest.TestCase):
             "mod/mod.body.md": """\
                 ## Flow
                 ```
-                  impl [default]:
+                  implements [default]:
                     other    implementation
                 ```
                 """,
         })
-        self.assert_rule(self.findings(package), "semantic.paired", 1)
+        # The wrong-named pair does not account for the required run item.
+        self.assert_rule(self.findings(package), "semantic.paired", 2)
     def test_duplicate_pairs_use_resolved_interface_identity(self) -> None:
         package = self.make({
             "mod/mod.h.md": "## Structure\n```\n  run    contract\n```\n",
             "mod/mod.body.md": """\
                 ## Flow
                 ```
-                  impl [default]:
+                  implements [default]:
                     run    first
-                  impl [mod.default]:
+                  implements [mod.default]:
                     run    second
                 ```
                 """,
@@ -1991,9 +3319,9 @@ class RelationCase(PackageFixtures, unittest.TestCase):
                 +++
                 ## Flow
                 ```
-                  impl [default]:
+                  implements [default]:
                     run    first
-                  impl [api]:
+                  implements [api]:
                     run    second
                 ```
                 """,
@@ -2016,13 +3344,12 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
             "mod/mod.h.md": """\
                 +++
                 kind = "consumer"
-                implementation = "self"
-                implements = ["api"]
+                                implements = ["api"]
                 +++
                 ## Structure
                 ```
                   local    meaning
-                  impl [api]:
+                  implements [api]:
                     run    [local]
                 ```
                 """,
@@ -2036,7 +3363,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
     def test_public_pair_items_resolve_as_consumer_and_provider_halves(self) -> None:
         package = self.make({
             "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  run    contract\n```\n',
-            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  impl [api]:\n    run    mapping\n```\n',
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  implements [api]:\n    run    mapping\n```\n',
             "inspect/inspect.h.md": "A [mod.run].\n",
             "consumer/consumer.h.md": '+++\nkind = "consumer"\nincludes = ["mod.default"]\n+++\nIncluded [consumer.run].\n',
         }, modules=("mod", "consumer", "inspect"))
@@ -2092,25 +3419,26 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
         }
         package = self.make({
             **base,
-            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  impl [other]:\n    run    mapping\n```\n',
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  implements [other]:\n    run    mapping\n```\n',
         })
         self.assert_rule(self.findings(package), "semantic.relations", 1)
 
         package = self.make({
             **base,
-            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  impl [api]:\n    other    mapping\n```\n',
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  implements [api]:\n    other    mapping\n```\n',
         })
-        self.assert_rule(self.findings(package), "semantic.paired", 1)
+        # The mismatched pair and the still-missing required run pair are distinct.
+        self.assert_rule(self.findings(package), "semantic.paired", 2)
 
         package = self.make({
             **base,
-            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  impl [api]:\n    run    first\n  impl [mod.api]:\n    run    second\n```\n',
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api"]\n+++\n## Structure\n```\n  implements [api]:\n    run    first\n  implements [mod.api]:\n    run    second\n```\n',
         })
         self.assert_rule(self.findings(package), "semantic.unique-names", 1)
 
         package = self.make({
             **base,
-            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api", "other"]\n+++\n## Structure\n```\n  impl [api]:\n    run    first\n  impl [other]:\n    run    second\n```\n',
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api", "other"]\n+++\n## Structure\n```\n  implements [api]:\n    run    first\n  implements [other]:\n    run    second\n```\n',
         })
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
 
@@ -2118,23 +3446,45 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
         package = self.make({
             "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  run    contract\n```\n',
             "mod/other.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  run    other contract\n```\n',
-            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api", "other"]\n+++\n## Structure\n```\n  impl [api]:\n    run    first\n  impl [other]:\n    run    second\n```\n',
+            "mod/mod.h.md": '+++\nkind = "consumer"\nimplements = ["api", "other"]\n+++\n## Structure\n```\n  implements [api]:\n    run    first\n  implements [other]:\n    run    second\n```\n',
             "inspect/inspect.h.md": "An ambiguous [mod.run].\n",
         }, modules=("mod", "inspect"))
         findings = self.findings(package)
         self.assert_rule(findings, "semantic.ambiguous", 1)
         self.assertNotIn("semantic.unique-names", {finding.rule for finding in findings})
 
+    def test_public_pair_does_not_legalize_an_unpaired_duplicate_name(self) -> None:
+        package = self.make({
+            "mod/api.h.md": '+++\nkind = "provider"\n+++\nProvider.\n## Structure\n```\n  run    contract\n```\n',
+            "mod/mod.h.md": """\
+                +++
+                kind = "consumer"
+                implements = ["api"]
+                +++
+                Consumer.
+                ## Structure
+                ```
+                  open:
+                    run    unsettled unpaired item
+                  implements [api]:
+                    run    pair mapping
+                ```
+                """,
+        })
+        findings = self.findings(package)
+        self.assert_rule(findings, "semantic.unique-names", 1)
+        self.assertIn("public pairs and unpaired items", findings[0].detail)
+
     def test_owning_module_may_implement_its_consumer_default(self) -> None:
         package = self.make({
             "mod/mod.h.md": '+++\nkind = "consumer"\n+++\n## Structure\n```\n  run    contract\n```\n',
-            "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\n## Flow\n```\n  impl [default]:\n    run    implementation\n```\n',
+            "mod/mod.body.md": '+++\nimplements = ["default"]\n+++\n## Flow\n```\n  implements [default]:\n    run    implementation\n```\n',
         })
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
 
     def test_provider_cannot_contain_public_pairs(self) -> None:
         package = self.make({
-            "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  impl [api]:\n    run    invalid\n```\n',
+            "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  implements [api]:\n    run    invalid\n```\n',
         })
         self.assert_rule(self.findings(package), "semantic.provider-purity", 1)
 
@@ -2150,7 +3500,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
                         """,
                     "model/model.h.md": "## Structure\n```\n  module    unit\n  uses    consumption\n  interface    contract\n```\n",
                     "provider/api.h.md": '+++\nkind = "provider"\n"module lead" = true\n+++\n## Structure\n```\n  run    contract\n```\n',
-                    "consumer/consumer.h.md": f'+++\nkind = "consumer"\nimplements = ["provider.api"]\n+++\n## Structure\n```\n  impl [provider.api]:\n    run    {statement}\n```\n',
+                    "consumer/consumer.h.md": f'+++\nkind = "consumer"\nimplements = ["provider.api"]\n+++\n## Structure\n```\n  implements [provider.api]:\n    run    {statement}\n```\n',
                 }, modules=("model", "provider", "consumer"))
                 findings = self.findings(package)
                 if expects_use:
@@ -2170,7 +3520,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
             "semantics/semantics.h.md": "Semantics.\n",
             "semantics/design.h.md": "## Structure\n```\n  module    unit\n  interface  contract\n  item       meaning\n  uses       relation\n```\n",
             "provider/api.h.md": '+++\nkind = "provider"\n"module lead" = true\n+++\n## Structure\n```\n  run    contract\n```\n',
-            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["provider.api"]\n+++\n## Structure\n```\n  impl [provider.api]:\n    run    [provider.api.run]\n```\n',
+            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["provider.api"]\n+++\n## Structure\n```\n  implements [provider.api]:\n    run    [provider.api.run]\n```\n',
         }, modules=("semantics", "provider", "consumer"), pid="pkg:quoll/quoll-lang.org/quoll/language")
         findings = self.findings(package)
         self.assert_rule(findings, "semantic.uses", 1)
@@ -2181,7 +3531,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
             "external.h.md": '+++\nkind = "provider"\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  open    public\n```\n',
         })
         package = self.make({
-            "demo.h.md": '+++\nkind = "consumer"\nimplements = ["external.default"]\n[exposes]\ndefault = "default"\ninspect = "inspect"\n+++\n## Structure\n```\n  impl [external.default]:\n    open    mapping\n```\n',
+            "demo.h.md": '+++\nkind = "consumer"\nimplements = ["external.default"]\n[exposes]\ndefault = "default"\ninspect = "inspect"\n+++\n## Structure\n```\n  implements [external.default]:\n    open    mapping\n```\n',
             "inspect.h.md": '+++\nkind = "consumer"\n+++\nA public pair [demo.default.open], also collapsed as [demo.open].\n',
         }, modules=(), dependencies=["pkg:quoll/example.com/external@v1.0.0"])
         self.assertEqual([], [str(finding) for finding in self.findings(package, dependency)])
@@ -2198,7 +3548,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.extra_temporaries.append(temporary)
         external = self.make({
-            "external.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n[exposes]\ndefault = "default"\napi = "mod.api"\n+++\n## Structure\n```\n  impl [mod.api]:\n    open    mapping\n```\n',
+            "external.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n[exposes]\ndefault = "default"\napi = "mod.api"\n+++\n## Structure\n```\n  implements [mod.api]:\n    open    mapping\n```\n',
             "mod/api.h.md": '+++\nkind = "provider"\n"module lead" = true\n+++\n## Structure\n```\n  open    public\n```\n',
         }, modules=("mod",), root=Path(temporary.name), pid="pkg:quoll/example.com/external")
         package = self.make({
@@ -2218,7 +3568,7 @@ class ProviderImplementationCase(PackageFixtures, unittest.TestCase):
             "external.h.md": '+++\nkind = "provider"\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  open    public\n```\n',
         })
         package = self.make({
-            "demo.h.md": '+++\nkind = "consumer"\nimplements = ["external.default"]\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  impl [external.default]:\n    open    mapping\n```\n',
+            "demo.h.md": '+++\nkind = "consumer"\nimplements = ["external.default"]\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  implements [external.default]:\n    open    mapping\n```\n',
         }, modules=(), dependencies=["pkg:quoll/example.com/external@v1.0.0"])
         self.assertEqual([], [str(finding) for finding in self.findings(package, dependency)])
         self.assertEqual(("demo.h.md",), public_reading(package, [dependency]).paths)
@@ -2730,7 +4080,7 @@ class AliasCase(PackageFixtures, unittest.TestCase):
     def workspace(self, decisions: str) -> Package:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write("workspace.decisions.md", decisions)
         self.make(
@@ -2819,7 +4169,7 @@ class AliasCase(PackageFixtures, unittest.TestCase):
     def test_workspace_interface_alias_keeps_member_public_bounds(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write(
             "workspace.decisions.md",
@@ -2855,7 +4205,7 @@ class AliasCase(PackageFixtures, unittest.TestCase):
     def test_workspace_discovery_prunes_only_declared_member_roots(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["packages/member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["packages/member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.make(
             {"member.h.md": "Member.\n"},
@@ -2879,7 +4229,7 @@ class AliasCase(PackageFixtures, unittest.TestCase):
         baseline_root = self.root / "baseline"
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
             current_root,
         )
         self.make(
@@ -2910,13 +4260,13 @@ class FinalAliasMigrationCase(PackageFixtures, unittest.TestCase):
     LANGUAGE = "pkg:quoll/quoll-lang.org/quoll/language"
     CANONICAL = "pkg:quoll/quoll-lang.org/quoll/canonical"
     FINAL_TARGETS = {
-        "edition:0.7.0:semantics.graph.workspace",
-        "edition:0.7.0:semantics.graph.package",
-        "edition:0.7.0:semantics.design.module",
-        "edition:0.7.0:semantics.design.interface",
-        "edition:0.7.0:semantics.design.item",
-        "edition:0.7.0:semantics.decisions.decision",
-        "edition:0.7.0:semantics.design.uses",
+        "edition:0.8.0:semantics.graph.workspace",
+        "edition:0.8.0:semantics.graph.package",
+        "edition:0.8.0:semantics.design.module",
+        "edition:0.8.0:semantics.design.interface",
+        "edition:0.8.0:semantics.design.item",
+        "edition:0.8.0:semantics.decisions.decision",
+        "edition:0.8.0:semantics.design.uses",
     }
 
     def test_all_seven_final_aliases_in_language_canonical_and_std_shapes(self) -> None:
@@ -3010,23 +4360,29 @@ class FinalAliasMigrationCase(PackageFixtures, unittest.TestCase):
         )
         canonical = self.make(
             {
-                "canonical.h.md": """\
+                "canonical.h.md": add_pair_inventory("""\
                     +++
                     kind = "consumer"
-                    implementation = "self"
-                    implements = ["profile_base.integration.references", "profile_base.integration.structure", "profile_base.integration.packages", "profile_full.intent", "profile_full.design", "profile_full.references", "profile_full.publication", "profile_full.composition"]
+                                        implements = ["profile_base.integration.references", "profile_base.integration.structure", "profile_base.integration.packages", "profile_full.intent", "profile_full.design", "profile_full.references", "profile_full.publication", "profile_full.composition"]
                     [exposes]
                     default = "default"
                     +++
                     Canonical [profile_full.composition].
                     ## Structure
                     ```
-                      impl [profile_base.integration.references]:
+                      implements [profile_base.integration.references]:
                         occurrence  evidence
-                      impl [profile_full.composition]:
+                      implements [profile_full.composition]:
                         realization record  [profile_base.integration.references.occurrence]
                     ```
-                    """,
+                    """, {
+                    "profile_base.integration.structure": ("item mapping",),
+                    "profile_base.integration.packages": ("selected state",),
+                    "profile_full.intent": ("entry occurrence",),
+                    "profile_full.design": ("pair evidence",),
+                    "profile_full.references": ("selected bindings",),
+                    "profile_full.publication": ("release evidence",),
+                }),
             },
             dependencies=[self.BASE + "@v1.0.0", self.FULL + "@v1.0.0"],
             modules=(),
@@ -3111,9 +4467,9 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
         evidence = dependent_site_evidence(package)
         self.assertTrue(evidence.complete, evidence.limits)
         module_targets = {site.target for site in evidence.sites if site.reference == "module"}
-        self.assertEqual({"edition:0.7.0:semantics.design.module"}, module_targets)
+        self.assertEqual({"edition:0.8.0:semantics.design.module"}, module_targets)
         self.assertEqual(
-            {"edition:0.7.0:semantics.design.module"},
+            {"edition:0.8.0:semantics.design.module"},
             {site.target for site in evidence.sites if site.reference == "m"},
         )
 
@@ -3135,7 +4491,7 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
             site.reference == "module" and site.target.endswith(":mod:mod:module")
             for site in evidence.sites
         ))
-        self.assertIn("edition:0.7.0:semantics.design.uses", {site.target for site in evidence.sites})
+        self.assertIn("edition:0.8.0:semantics.design.uses", {site.target for site in evidence.sites})
 
         package = self.make({
             "mod/mod.h.md": """\
@@ -3180,7 +4536,7 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
                 self.assertEqual([], [str(finding) for finding in self.findings(package)])
                 evidence = dependent_site_evidence(package)
                 self.assertEqual(
-                    {f"edition:0.7.0:{target}"},
+                    {f"edition:0.8.0:{target}"},
                     {site.target for site in evidence.sites if site.path == "mod/mod.decisions.md"},
                 )
 
@@ -3229,7 +4585,7 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
         evidence = dependent_site_evidence(package)
         self.assertEqual(
-            {"edition:0.7.0:semantics.design.module", "edition:0.7.0:semantics.graph.package"},
+            {"edition:0.8.0:semantics.design.module", "edition:0.8.0:semantics.graph.package"},
             {site.target for site in evidence.sites if site.path == "other/other.h.md"},
         )
 
@@ -3294,19 +4650,22 @@ class EditionPreludeCase(PackageFixtures, unittest.TestCase):
         self.assertIn("malformed or absent front bindings", "\n".join(evidence.limits))
     def test_body_pair_edition_binding_stays_fixed_and_exclusion_restores_item(self) -> None:
         for prelude, expected in (
-            (None, "edition:0.7.0:semantics.design.module"),
+            (None, "edition:0.8.0:semantics.design.module"),
             ("prelude = []\n", f"{PID}:item:mod:mod:module"),
         ):
             with self.subTest(prelude=prelude):
                 front = f"+++\n{prelude or ''}+++\n"
                 package = self.make({
                     "mod/mod.h.md": "## Structure\n```\n  pair      pair\n  module    interface item\n```\n",
-                    "mod/mod.body.md": front + "## Flow\n```\n  impl [default]:\n    pair    [module]\n```\n",
+                    "mod/mod.body.md": add_explicit_pairs(front + "## Flow\n```\n  implements [default]:\n    pair    [module]\n```\n", "default", "module"),
                 })
                 self.assertEqual([], [str(finding) for finding in self.findings(package)])
                 evidence, targets = self.target_sites(package)
                 self.assertTrue(evidence.complete, evidence.limits)
-                self.assertEqual({expected}, targets["module"])
+                self.assertEqual(
+                    {expected, f"{PID}:body-item:mod:module"} if prelude is not None else {expected},
+                    targets["module"],
+                )
 
 
 class UseAliasCase(PackageFixtures, unittest.TestCase):
@@ -3346,7 +4705,7 @@ class UseAliasCase(PackageFixtures, unittest.TestCase):
                 +++
                 ## Flow
                 ```
-                  impl [default]:
+                  implements [default]:
                     run    implementation
                 ```
                 """,
@@ -3461,7 +4820,7 @@ class UseAliasCase(PackageFixtures, unittest.TestCase):
     def test_workspace_use_and_resolved_dependent_site_evidence(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write(
             "workspace.decisions.md",
@@ -3482,7 +4841,7 @@ class UseAliasCase(PackageFixtures, unittest.TestCase):
         self.assertEqual("run", site.reference)
         self.assertIn("pkg:quoll/example.com/member:item:", site.target)
         self.assertIn(
-            "edition:0.7.0:semantics.design.module",
+            "edition:0.8.0:semantics.design.module",
             {site.target for site in evidence.sites if site.reference == "module"},
         )
 
@@ -3494,10 +4853,10 @@ class UseAliasCase(PackageFixtures, unittest.TestCase):
 
 
 class WorkspacePreludeCase(PackageFixtures, unittest.TestCase):
-    def workspace(self, front: str, decision: str, *, member_edition: str = "0.7.0") -> Package:
+    def workspace(self, front: str, decision: str, *, member_edition: str = "0.8.0") -> Package:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write("workspace.decisions.md", front + decision)
         self.make({
@@ -3511,7 +4870,7 @@ class WorkspacePreludeCase(PackageFixtures, unittest.TestCase):
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
         evidence = dependent_site_evidence(package)
         self.assertIn(
-            "edition:0.7.0:semantics.design.module",
+            "edition:0.8.0:semantics.design.module",
             {site.target for site in evidence.sites if site.reference == "module"},
         )
 
@@ -3539,7 +4898,7 @@ class WorkspacePreludeCase(PackageFixtures, unittest.TestCase):
         self.assert_rule(self.findings(package), "semantic.alias-unique", 1)
         evidence = dependent_site_evidence(package)
         self.assertIn(
-            "edition:0.7.0:semantics.design.module",
+            "edition:0.8.0:semantics.design.module",
             {site.target for site in evidence.sites if site.reference == "module"},
         )
         package = self.workspace(
@@ -3559,7 +4918,7 @@ class WorkspacePreludeCase(PackageFixtures, unittest.TestCase):
 
     def test_member_edition_is_mandatory_and_not_inherited(self) -> None:
         package = self.workspace("", "**W-1. Workspace edition**\n*Because* [module] is fixed.\n", member_edition="0.5.0")
-        self.assertEqual("0.7.0", package.edition)
+        self.assertEqual("0.8.0", package.edition)
         self.assertEqual([], [str(finding) for finding in self.findings(package)])
         member = package.workspace_members[0]
         self.assert_rule(member.findings, "manifest.edition", 1)
@@ -3587,7 +4946,7 @@ class RelatedWorkspaceCase(PackageFixtures, unittest.TestCase):
             with self.subTest(edition=edition):
                 ancestor = self.write_ancestor(edition)
                 package = self.make(root=ancestor / "nonmember")
-                self.assertEqual("0.7.0", package.edition)
+                self.assertEqual("0.8.0", package.edition)
                 self.assertEqual([], package.related_decisions)
                 self.assertNotIn("workspace.edition", {finding.rule for finding in package.findings})
                 self.assertNotIn("front.keys", {finding.rule for finding in package.findings})
@@ -3598,7 +4957,7 @@ class RelatedWorkspaceCase(PackageFixtures, unittest.TestCase):
             with self.subTest(edition=edition):
                 ancestor = self.write_ancestor(edition)
                 package = self.make(root=ancestor / "member")
-                self.assertEqual("0.7.0", package.edition)
+                self.assertEqual("0.8.0", package.edition)
                 self.assertEqual([], package.related_decisions)
                 self.assert_rule(package.findings, "workspace.edition", 1)
                 self.assertNotIn("front.keys", {finding.rule for finding in package.findings})
@@ -3775,7 +5134,7 @@ class PointerStubLifetimeCase(PackageFixtures, unittest.TestCase):
         shutil.copytree(original.root, nested / "language")
         self.write(
             "workspace.quoll.toml",
-            'packages = ["mod"]\nedition = "0.7.0"\ndescription = "Not a member package root."\n',
+            'packages = ["mod"]\nedition = "0.8.0"\ndescription = "Not a member package root."\n',
             nested,
         )
         baseline = load_package(nested, baseline=True)
@@ -3895,7 +5254,7 @@ class PointerStubLifetimeCase(PackageFixtures, unittest.TestCase):
     def test_pointer_only_move_resolves_in_declared_parent_workspace(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write(
             "workspace.decisions.md",
@@ -4113,7 +5472,7 @@ class ProseCase(PackageFixtures, unittest.TestCase):
     def test_workspace_decisions_scan_member_public_item_vocabulary(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write(
             "workspace.decisions.md",
@@ -4143,7 +5502,7 @@ class ProseCase(PackageFixtures, unittest.TestCase):
     def test_workspace_vocabulary_follows_nested_exposures_to_default_items(self) -> None:
         self.write(
             "workspace.quoll.toml",
-            'packages = ["member"]\nedition = "0.7.0"\ndescription = "Workspace."\n',
+            'packages = ["member"]\nedition = "0.8.0"\ndescription = "Workspace."\n',
         )
         self.write(
             "workspace.decisions.md",
@@ -4241,7 +5600,7 @@ class ProseCase(PackageFixtures, unittest.TestCase):
                     " and [shared thing]" if occurrence == "own" else ""
                 )
                 package = self.make({
-                    "mod/one.h.md": "## Structure\n```\n  pair one      pair\n  shared thing  shared\n```\n",
+                    "mod/one.h.md": "## Structure\n```\n  pair one      pair\n  open:\n    shared thing  shared\n```\n",
                     "mod/two.h.md": "## Structure\n```\n  pair two    pair\n```\n",
                     "mod/mod.body.md": f"""\
                         +++
@@ -4250,9 +5609,9 @@ class ProseCase(PackageFixtures, unittest.TestCase):
                         ## Flow
                         ```
                           outside item    {statements["outside"]}
-                          impl [one]:
+                          implements [one]:
                             pair one    {statements["own"]}
-                          impl [two]:
+                          implements [two]:
                             pair two    {statements["other"]}
                         ```
                         """,
@@ -4286,14 +5645,17 @@ class ProseCase(PackageFixtures, unittest.TestCase):
                 self.assertEqual([], [str(finding) for finding in self.findings(corrected)])
                 evidence = dependent_site_evidence(corrected)
                 self.assertTrue(evidence.complete, evidence.limits)
-                site = next(
+                sites = [
                     site
                     for site in evidence.sites
                     if site.path == finding.path
                     and site.line == finding.line
                     and site.reference == suggestion
+                ]
+                self.assertEqual(
+                    {f"{PID}:item:mod:one:shared thing"},
+                    {site.target for site in sites},
                 )
-                self.assertEqual(f"{PID}:item:mod:one:shared thing", site.target)
 
     def test_sibling_item_review_suggests_resolvable_qualified_path(self) -> None:
         package = self.make({
@@ -4346,6 +5708,115 @@ class ProseCase(PackageFixtures, unittest.TestCase):
         ]
         self.assertEqual(1, len(findings), [str(finding) for finding in findings])
         self.assertIn("[model.content hash]", findings[0].detail)
+
+
+class OpaqueViewSemanticsCase(PackageFixtures, unittest.TestCase):
+    def test_opaque_items_have_no_standard_qualifier_or_implementation_responsibility(self) -> None:
+        package = self.make({
+            "mod/mod.h.md": """\
+                +++
+                kind = "consumer"
+                +++
+                Consumer.
+                ## Vendor Rules
+                ```
+                  run        closed but opaque
+                  defines:
+                    declared    marker without standard meaning
+                  requires:
+                    caller      another opaque marker
+                  open:
+                    pending     still opaque
+                ```
+                """,
+        })
+        header = package.module_map["mod"].header
+        self.assertEqual(
+            [("run", None), ("declared", None), ("caller", None), ("pending", None)],
+            [(item.name, item.direction) for item in header.items],
+        )
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+
+        package = self.make({
+            "mod/mod.h.md": '+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  run    contract\n```\n',
+            "mod/mod.body.md": """\
+                +++
+                implements = ["default"]
+                +++
+                Body.
+                ## Vendor View
+                ```
+                  run    same spelling without an inferred pair
+                ```
+                """,
+        })
+        body = package.module_map["mod"].body
+        self.assertEqual(["Vendor View"], [item.view for item in body.items])
+        self.assertEqual([None], [item.impl for item in body.items])
+        findings = self.findings(package)
+        self.assertEqual(
+            [("semantic.paired", "run")],
+            [(finding.rule, finding.subject) for finding in findings],
+            [str(finding) for finding in findings],
+        )
+
+
+class StructuralLocatorReferenceCase(PackageFixtures, unittest.TestCase):
+    def test_structural_designations_preserve_identity_without_ordinary_graph_effects(self) -> None:
+        package = self.make({
+            "demo.h.md": """\
+                +++
+                kind = "consumer"
+                [exposes]
+                default = "default"
+                other = "other"
+                +++
+                Ordinary [other].
+                ## Structure
+                ```
+                  open    [demo@body.hidden]
+                ```
+                """,
+            "other.h.md": '+++\nkind = "consumer"\n+++\nOther.\n',
+            "demo.body.md": """\
+                +++
+                implements = ["default"]
+                +++
+                Body.
+                ## Structure
+                ```
+                  implements [default]:
+                    open    implementation
+                  hidden    [demo@interface.open]
+                ```
+                """,
+        }, modules=())
+        self.assertEqual([], [str(finding) for finding in self.findings(package)])
+        self.assertEqual(("demo.h.md", "other.h.md"), public_reading(package).paths)
+        evidence, targets = self.target_sites(package)
+        self.assertTrue(evidence.complete, evidence.limits)
+        self.assertEqual({f"{PID}:body-item::hidden"}, targets["demo@body.hidden"])
+        self.assertEqual({f"{PID}:item::demo:open"}, targets["demo@interface.open"])
+        self.assertIn("other", targets)
+        self.assertEqual(
+            {"exposes", "interface", "structural"},
+            {site.context for site in evidence.sites if site.path == "demo.h.md"},
+        )
+        self.assertNotIn("semantic.definition-cycle", {finding.rule for finding in self.findings(package)})
+
+    def test_invalid_structural_designations_are_explicit_without_ordinary_fallback(self) -> None:
+        package = self.make({
+            "demo.h.md": '+++\nkind = "consumer"\n+++\nInvalid [demo@body.missing], [demo@generated], and [other@body].\n',
+        }, modules=())
+        findings = self.findings(package)
+        self.assert_rule(findings, "semantic.structural-locator", 3)
+        self.assertEqual(
+            {"demo@body.missing", "demo@generated", "other@body"},
+            {finding.subject for finding in findings},
+        )
+        self.assertNotIn("semantic.resolved", {finding.rule for finding in findings})
+        evidence = dependent_site_evidence(package)
+        self.assertFalse(evidence.complete)
 
 
 class StructuralCase(PackageFixtures, unittest.TestCase):

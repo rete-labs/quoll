@@ -1,21 +1,35 @@
 """List sites resting on items and decisions changed between two package copies.
 
-Usage: ref_sites.py OLD_DIR NEW_DIR. Both directories are current 0.7.0 package
+Usage: ref_sites.py OLD_DIR NEW_DIR. Both directories are current 0.8.0 package
 states; OLD_DIR is the same-edition diff/lifetime baseline.
-References are matched textually, without sight or resolution checks.
+Ordinary references and fully qualified structural-locator sites are matched
+textually, without sight or resolution checks; module-local target-map sources
+are additionally joined by structural identity. Structural sites add no ordinary
+reference-closure edge.
 """
 
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from quollcheck import Decision, Module, Package, SourceFile, _atx_heading, load_package  # noqa: E402
+from quollcheck import (  # noqa: E402
+    Decision,
+    Module,
+    Package,
+    SourceFile,
+    StructuralLocator,
+    _atx_heading,
+    _mask_literals,
+    dependent_site_evidence,
+    load_package,
+    parse_structural_locator,
+)
 
 
 @dataclass(frozen=True)
@@ -81,6 +95,10 @@ class ExposureChange:
 
 def normalized(text: str) -> str:
     return " ".join(text.split())
+
+
+# The pair opener and its retired spelling, so a not yet migrated new copy is read.
+PAIR_OPENER = re.compile(r"^\s*(?:implements|impl)\s+\[([^\]]+)\]\s*:\s*$", re.MULTILINE)
 
 
 def interface_stem(source: SourceFile) -> str:
@@ -301,16 +319,16 @@ def exposure_changes(old: Package, new: Package) -> list[ExposureChange]:
 
 def items(
     source: SourceFile | None, package: Package, module: Module | None
-) -> dict[tuple[str, str | None, int], str]:
+) -> dict[tuple[str, str | None, int], tuple[str | None, str]]:
     if source is None:
         return {}
-    result: dict[tuple[str, str | None, int], str] = {}
+    result: dict[tuple[str, str | None, int], tuple[str | None, str]] = {}
     occurrences: dict[tuple[str, str | None], int] = {}
     for item in source.items:
         identity = (item.name, relation_identity(package, module, item.impl))
         occurrence = occurrences.get(identity, 0)
         occurrences[identity] = occurrence + 1
-        result[(*identity, occurrence)] = normalized(item.statements)
+        result[(*identity, occurrence)] = (item.direction, normalized(item.statements))
     return result
 
 
@@ -388,7 +406,7 @@ def lead_text(source: SourceFile | None) -> str:
 def relation_front(source: SourceFile | None) -> str:
     if source is None:
         return ""
-    keys = ("kind", "implements", "includes", "exposes", "module lead")
+    keys = ("kind", "implements", "includes", "exposes", "module lead", "implementation")
     return normalized(repr({key: source.front.get(key) for key in keys if key in source.front}))
 
 
@@ -428,7 +446,16 @@ def module_lead_text(package: Package, module: Module | None) -> str:
 def module_relation_text(module: Module | None) -> str:
     if module is None:
         return ""
-    return normalized(repr([(source.path, relation_front(source)) for source in module.files if source.kind in {"header", "private header", "body"}]))
+    # Representation moves preserve identity; compare semantic roles and fronts,
+    # not the physical filenames through which they happen to be read.
+    return normalized(repr([
+        (
+            interface_stem(source) if source.kind in {"header", "private header"} else "body",
+            relation_front(source),
+        )
+        for source in module.files
+        if source.kind in {"header", "private header", "body"}
+    ]))
 
 
 def parent_path(path: str) -> str:
@@ -511,8 +538,17 @@ def unit_changes(old: Package, new: Package, items: list[Change]) -> list[UnitCh
             if aspects:
                 changes.append(make_unit_change(old, new, "body", path, name, None, "changed", tuple(aspects)))
 
-    old_membership = set(old.membership.get("modules", []) if old.membership else [])
-    new_membership = set(new.membership.get("modules", []) if new.membership else [])
+    def logical_membership(package: Package) -> set[str]:
+        if not package.membership or not isinstance(package.membership.get("modules"), dict):
+            return set()
+        return {
+            logical.replace(".", "/")
+            for logical in package.membership["modules"]
+            if isinstance(logical, str)
+        }
+
+    old_membership = logical_membership(old)
+    new_membership = logical_membership(new)
     for path in sorted(old_membership | new_membership):
         if path in old_membership and path in new_membership:
             continue
@@ -550,7 +586,7 @@ def retired_impl_source(
     changes: list[Change],
     workspace: bool,
 ) -> bool:
-    if not workspace or "impl [" not in source.text:
+    if not workspace or not PAIR_OPENER.search(source.text):
         return False
     related = [
         item for item in changes
@@ -570,17 +606,31 @@ def retired_impl_source(
     return True
 
 
-def unit_spellings(change: UnitChange, inside: bool) -> set[str]:
+def structural_unit_spellings(change: UnitChange) -> set[str]:
+    base = change.package_name + (
+        "." + change.module_path.replace("/", ".") if change.module_path else ""
+    )
     if change.kind == "module":
-        return {change.module_name} | set(change.public_names)
+        return {base}
     if change.kind == "body":
-        return set()
+        return {base + "@body"}
+    if change.default:
+        return {base + "@interface"}
+    return {f"{base}.{change.stem}"}
+
+
+def unit_spellings(change: UnitChange, inside: bool) -> set[str]:
+    structural = structural_unit_spellings(change)
+    if change.kind == "module":
+        return {change.module_name} | set(change.public_names) | structural
+    if change.kind == "body":
+        return structural
     if change.default:
         local = {"default", f"{change.module_name}.default"} if inside else set()
-        return local | set(change.public_names) | ({f"{change.module_name}.default"} if not change.public_names else set())
+        return local | set(change.public_names) | ({f"{change.module_name}.default"} if not change.public_names else set()) | structural
     local = {change.stem or ""}
     outside = {change.stem or ""} if change.module_path == "" else {f"{change.module_name}.{change.stem}"}
-    return local | outside if inside else outside | set(change.public_names)
+    return local | outside | structural if inside else outside | set(change.public_names) | structural
 
 
 def print_unit_reference_sites(
@@ -607,10 +657,11 @@ def print_unit_reference_sites(
                 continue
             history = historical_lines(source)
             seen: set[int] = set()
-            for match in re.finditer(r"\[([^\]\n]+(?:\n *[^\]\n]+)*)\](?!\()", mask_code_spans(source.text)):
+            masked = _mask_literals(source.text)
+            for match in re.finditer(r"\[([^\]\n]+(?:\n *[^\]\n]+)*)\](?!\()", masked):
                 if normalized(match.group(1)) not in wanted:
                     continue
-                line = source.text.count("\n", 0, match.start()) + 1
+                line = masked.count("\n", 0, match.start()) + 1
                 if line in history or line in seen:
                     continue
                 seen.add(line)
@@ -650,7 +701,7 @@ def print_unit_relation_sites(
                             line_number = front_relation_line(source, key)
                             line = source.text.splitlines()[line_number - 1].strip()[:160]
                             sites.append(f"  {site_path(package, source, workspace)}:{line_number}: {line}")
-                for match in re.finditer(r"^\s*impl\s+\[([^\]]+)\]\s*:\s*$", source.text, re.MULTILINE):
+                for match in PAIR_OPENER.finditer(source.text):
                     if unit_relation_matches(match.group(1), change, inside):
                         line_number = source.text.count("\n", 0, match.start()) + 1
                         sites.append(f"  {site_path(package, source, workspace)}:{line_number}: {match.group(0).strip()[:160]}")
@@ -680,12 +731,15 @@ def historical_lines(source: SourceFile) -> set[int]:
     return lines
 
 
-def mask_code_spans(text: str) -> str:
-    return re.sub(
-        r"`[^`\n]*`",
-        lambda match: " " * len(match.group(0)),
-        text,
+def structural_item_spellings(change: Change) -> set[str]:
+    base = change.package_name + (
+        "." + change.module_path.replace("/", ".") if change.module_path else ""
     )
+    if change.stem is None:
+        return {f"{base}@body.{change.item}"}
+    if change.default:
+        return {f"{base}@interface.{change.item}"}
+    return {f"{base}.{change.stem}.{change.item}"}
 
 
 def spellings(change: Change, inside: bool) -> set[str]:
@@ -693,19 +747,20 @@ def spellings(change: Change, inside: bool) -> set[str]:
     item = change.item
     name = change.module_name
     default = change.default
+    structural = structural_item_spellings(change)
     outside = set() if stem is None else (
         {f"{name}.{item}"} if default else {f"{name}.{stem}.{item}"}
     )
     if stem is not None and not default and change.module_path == "":
         outside.add(f"{stem}.{item}")
     if not inside:
-        return outside | {f"{name}.{item}" for name in change.public_names}
+        return outside | {f"{name}.{item}" for name in change.public_names} | structural
     local = {item}
     if stem and not default:
         local.add(f"{stem}.{item}")
     if default:
         local.add(f"default.{item}")
-    return local | outside
+    return local | outside | structural
 
 
 def print_reference_sites(
@@ -739,13 +794,14 @@ def print_reference_sites(
                 continue
             history = historical_lines(source)
             seen: set[int] = set()
+            masked = _mask_literals(source.text)
             for match in re.finditer(
                 r"\[([^\]\n]+(?:\n *[^\]\n]+)*)\](?!\()",
-                mask_code_spans(source.text),
+                masked,
             ):
                 if normalized(match.group(1)) not in wanted:
                     continue
-                line = source.text.count("\n", 0, match.start()) + 1
+                line = masked.count("\n", 0, match.start()) + 1
                 if line in history or line in seen:
                     continue
                 seen.add(line)
@@ -821,6 +877,55 @@ def relation_values(front: dict, key: str) -> list[str]:
     return []
 
 
+def _pair_opener_lines(source: SourceFile) -> list[int]:
+    """Locate pair relations by their opener, not by a contained item's line."""
+
+    return [
+        source.text.count("\n", 0, match.start(1)) + 1
+        for match in PAIR_OPENER.finditer(source.text)
+    ]
+
+
+def _semantic_relation_index(packages: list[Package]) -> dict[tuple[int, str], list]:
+    """Resolve relation sites once, with each declaring file's aliases and scope."""
+
+    result: dict[tuple[int, str], list] = {}
+    for package in packages:
+        declared = {selector.id for selector in package.dependencies}
+        dependencies = [
+            candidate
+            for candidate in packages
+            if candidate is not package and candidate.id in declared
+        ]
+        evidence = dependent_site_evidence(package, dependencies)
+        sources = {source.path: source for source in package.files}
+        for site in evidence.sites:
+            if site.context not in {"includes", "implements", "impl"}:
+                continue
+            if site.context == "impl":
+                source = sources[site.path]
+                openers = [line for line in _pair_opener_lines(source) if line <= site.line]
+                if openers:
+                    site = replace(site, line=max(openers))
+            result.setdefault((id(package), site.path), []).append(site)
+    return result
+
+
+def _relation_sites_match(
+    sites: list,
+    change: Change,
+    context: str,
+    line: int | None = None,
+) -> bool:
+    target = f"{change.package_id}:interface:{change.module_path}:{change.stem}"
+    return any(
+        site.target == target
+        and site.context == context
+        and (line is None or site.line == line)
+        for site in sites
+    )
+
+
 def relation_matches(value: str, change: Change, inside: bool) -> bool:
     value = value.strip().strip("\"'")
     local = {change.stem or ""}
@@ -848,9 +953,12 @@ def print_relation_sites(
     change: Change,
     new: Package | list[Package],
     workspace: bool = False,
+    semantic_relations: dict[tuple[int, str], list] | None = None,
 ) -> None:
     if change.how == "new" or change.stem is None:
         return
+    if semantic_relations is None:
+        semantic_relations = _semantic_relation_index(site_packages(new))
     sites: list[str] = []
     for package in site_packages(new):
         for module in package.modules:
@@ -860,19 +968,22 @@ def print_relation_sites(
                 if retired_impl_source(package, module, source, change, [change], workspace):
                     continue
                 inside = inside_change(package, module, change)
+                related = semantic_relations.get((id(package), source.path), [])
                 for key in ("includes", "implements"):
                     values = relation_values(source.front, key)
-                    if any(relation_matches(value, change, inside) for value in values):
+                    if (
+                        any(relation_matches(value, change, inside) for value in values)
+                        or _relation_sites_match(related, change, key)
+                    ):
                         line_number = front_relation_line(source, key)
                         line = source.text.splitlines()[line_number - 1].strip()[:160]
                         sites.append(f"  {site_path(package, source, workspace)}:{line_number}: {line}")
-                for match in re.finditer(
-                    r"^\s*impl\s+\[([^\]]+)\]\s*:\s*$",
-                    source.text,
-                    re.MULTILINE,
-                ):
-                    if relation_matches(match.group(1), change, inside):
-                        line_number = source.text.count("\n", 0, match.start()) + 1
+                for match in PAIR_OPENER.finditer(source.text):
+                    line_number = source.text.count("\n", 0, match.start(1)) + 1
+                    if (
+                        relation_matches(match.group(1), change, inside)
+                        or _relation_sites_match(related, change, "impl", line_number)
+                    ):
                         sites.append(
                             f"  {site_path(package, source, workspace)}:{line_number}: {match.group(0).strip()[:160]}"
                         )
@@ -881,9 +992,18 @@ def print_relation_sites(
         module = owner.module_map.get(change.module_path)
         if module and module.body:
             source = module.body
-            sites.append(
-                f"  {site_path(owner, source, workspace)}: the body of [{change.module_name}], implementing its default"
+            explicitly_implements = any(
+                resolved_interface(owner, module, value) == (change.module_path, change.stem)
+                for value in relation_values(source.front, "implements")
+            ) or _relation_sites_match(
+                semantic_relations.get((id(owner), source.path), []),
+                change,
+                "implements",
             )
+            if explicitly_implements:
+                sites.append(
+                    f"  {site_path(owner, source, workspace)}: the body of [{change.module_name}], implementing its default"
+                )
     if sites:
         suffix = "" if change.default else f".{change.stem}"
         name = f"{change.module_name}{suffix}.{change.item}"
@@ -996,13 +1116,14 @@ def print_exposure_sites(
         for source in markdown_sources(package):
             history = historical_lines(source)
             seen: set[int] = set()
+            masked = _mask_literals(source.text)
             for match in re.finditer(
                 r"\[([^\]\n]+(?:\n *[^\]\n]+)*)\](?!\()",
-                mask_code_spans(source.text),
+                masked,
             ):
                 if normalized(match.group(1)) not in wanted:
                     continue
-                line_number = source.text.count("\n", 0, match.start()) + 1
+                line_number = masked.count("\n", 0, match.start()) + 1
                 if line_number in history or line_number in seen:
                     continue
                 seen.add(line_number)
@@ -1033,11 +1154,7 @@ def print_exposure_sites(
                 )
                 line = source.text.splitlines()[line_number - 1].strip()[:160]
                 sites.append(f"  {site_path(package, source, True)}:{line_number}: {line}")
-            for match in re.finditer(
-                r"^\s*impl\s+\[([^\]]+)\]\s*:\s*$",
-                source.text,
-                re.MULTILINE,
-            ):
+            for match in PAIR_OPENER.finditer(source.text):
                 if match.group(1).strip() not in change.old_paths:
                     continue
                 line_number = source.text.count("\n", 0, match.start()) + 1
@@ -1051,14 +1168,363 @@ def print_exposure_sites(
             print(site)
 
 
+def _target_map_entries(package: Package):
+    for module in package.modules:
+        source = module.target_map
+        if source is None or not isinstance(source.metadata, dict):
+            continue
+        mappings = source.metadata.get("mappings", [])
+        if not isinstance(mappings, list):
+            continue
+        for entry in mappings:
+            if not isinstance(entry, dict):
+                continue
+            sources = entry.get("sources", [])
+            if not isinstance(sources, list):
+                continue
+            for raw in sources:
+                if not isinstance(raw, str):
+                    continue
+                try:
+                    locator = parse_structural_locator(package, raw)
+                except ValueError:
+                    continue
+                yield source, entry, locator
+
+
+@dataclass
+class _TargetMapEntry:
+    package: Package
+    source: SourceFile
+    entry: dict
+    locator: StructuralLocator
+    covered: frozenset[str]
+    removed: bool = False
+    limits: tuple[str, ...] = ()
+
+
+@dataclass
+class _Coverage:
+    targets: frozenset[str]
+    limits: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass
+class _TargetMapView:
+    entries: list[_TargetMapEntry]
+    limits: tuple[str, ...] = ()
+
+
+def _target_map_key(package: Package, entry: dict, locator: StructuralLocator) -> tuple[str, str, str, str]:
+    return (package.id, locator.module_path, str(entry.get("id", "<missing>")), locator.raw)
+
+
+def _locator_sources(package: Package, locator: StructuralLocator) -> list[SourceFile]:
+    module = package.module_map.get(locator.module_path)
+    if module is None:
+        return []
+    if locator.kind == "module":
+        return [
+            source
+            for source in module.files
+            if source.kind in {"header", "private header", "body"}
+        ]
+    if locator.kind == "body":
+        return [module.body] if module.body is not None else []
+    return [
+        source
+        for source in module.files
+        if source.kind in {"header", "private header"}
+        and interface_stem(source) == locator.interface_name
+    ]
+
+
+@dataclass
+class _ReferenceClosure:
+    sites: dict[tuple[str, str], list]
+    target_files: dict[str, set[tuple[str, str]]]
+    sources: dict[tuple[str, str], SourceFile]
+    limits: dict[str, tuple[str, ...]]
+
+
+def _reference_file_identities(package: Package) -> dict[str, set[tuple[str, str]]]:
+    """Map identities to package-qualified files whose own references continue closure."""
+
+    result: dict[str, set[tuple[str, str]]] = {}
+    owner = package.id or package.name
+
+    def add(identity: str, source: SourceFile) -> None:
+        result.setdefault(identity, set()).add((owner, source.path))
+
+    for module in package.modules:
+        module_sources = [
+            source
+            for source in module.files
+            if source.kind in {"header", "private header", "body"}
+        ]
+        for source in module_sources:
+            add(f"{owner}:module:{module.path}", source)
+        for source in module_sources:
+            if source.kind in {"header", "private header"}:
+                stem = interface_stem(source)
+                add(f"{owner}:interface:{module.path}:{stem}", source)
+                for item in source.items:
+                    add(f"{owner}:item:{module.path}:{stem}:{item.name}", source)
+            elif source.kind == "body":
+                for item in source.items:
+                    add(f"{owner}:body-item:{module.path}:{item.name}", source)
+    return result
+
+
+def _reference_closure(packages: list[Package]) -> _ReferenceClosure:
+    """Build one iterative graph across every supplied dependency-local source tree."""
+
+    graph = _ReferenceClosure({}, {}, {}, {})
+    for package in packages:
+        owner = package.id or package.name
+        declared = {selector.id for selector in package.dependencies}
+        dependencies = [
+            candidate
+            for candidate in packages
+            if candidate is not package and candidate.id in declared
+        ]
+        evidence = dependent_site_evidence(package, dependencies)
+        graph.limits[owner] = evidence.limits
+        for site in evidence.sites:
+            if site.context == "structural":
+                # A structural designation is a dependent site, never an
+                # ordinary reference edge through which target-map closure grows.
+                continue
+            graph.sites.setdefault((owner, site.path), []).append(site)
+        for identity, sources in _reference_file_identities(package).items():
+            graph.target_files.setdefault(identity, set()).update(sources)
+        for module in package.modules:
+            for source in module.files:
+                if source.kind in {"header", "private header", "body"}:
+                    graph.sources[(owner, source.path)] = source
+    return graph
+
+
+def _covered_targets(
+    package: Package,
+    locator: StructuralLocator,
+    graph: _ReferenceClosure,
+) -> _Coverage:
+    """Follow edges iteratively and retain limits from every graph actually visited."""
+
+    owner = package.id or package.name
+    initial_sources = _locator_sources(package, locator)
+    initial = {(owner, source.path) for source in initial_sources}
+    pending = list(initial)
+    seen: set[tuple[str, str]] = set()
+    covered: set[str] = set()
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        source = graph.sources.get(key)
+        if source is None:
+            continue
+        for site in graph.sites.get(key, []):
+            if locator.item_name is not None and key in initial:
+                item = next(
+                    (
+                        candidate
+                        for candidate in source.items
+                        if candidate.name == locator.item_name
+                        and candidate.line <= site.line <= candidate.end_line
+                    ),
+                    None,
+                )
+                if item is None:
+                    continue
+            covered.add(site.target)
+            pending.extend(graph.target_files.get(site.target, set()) - seen)
+    return _Coverage(
+        frozenset(covered),
+        tuple(dict.fromkeys(
+            (owner, limit)
+            for owner in {key[0] for key in seen}
+            for limit in graph.limits.get(owner, ())
+        )),
+    )
+
+
+def _target_map_coverage(
+    package: Package,
+    graph: _ReferenceClosure,
+) -> dict[tuple[str, str, str, str], _Coverage]:
+    entries = list(_target_map_entries(package))
+    return {
+        _target_map_key(package, entry, locator): _covered_targets(package, locator, graph)
+        for _source, entry, locator in entries
+    }
+
+
+def _format_coverage_limit(role: str, owner: str, limit: str) -> str:
+    """Retain unique package identity; deduplicate only after this full form."""
+
+    return f"{role} {owner}: {limit}"
+
+
+def _make_target_map_view(
+    old: Package | list[Package],
+    new: Package | list[Package],
+) -> _TargetMapView:
+    """Join current and old closure, retaining old-only mappings for review."""
+
+    current_packages = site_packages(new)
+    old_packages = site_packages(old)
+    if not any(
+        True
+        for package in [*current_packages, *old_packages]
+        for _entry in _target_map_entries(package)
+    ):
+        return _TargetMapView([])
+    current_graph = _reference_closure(current_packages)
+    old_graph = _reference_closure(old_packages)
+    current_coverage: dict[int, dict] = {}
+    old_coverage: dict[int, dict] = {}
+    for package in current_packages:
+        current_coverage[id(package)] = _target_map_coverage(package, current_graph)
+    for package in old_packages:
+        old_coverage[id(package)] = _target_map_coverage(package, old_graph)
+
+    current_keys = {
+        _target_map_key(package, entry, locator)
+        for package in current_packages
+        for _source, entry, locator in _target_map_entries(package)
+    }
+    result: list[_TargetMapEntry] = []
+    for package in current_packages:
+        coverage = current_coverage[id(package)]
+        for source, entry, locator in _target_map_entries(package):
+            key = _target_map_key(package, entry, locator)
+            current = coverage.get(key, _Coverage(frozenset()))
+            covered = current.targets
+            limits = [_format_coverage_limit("current", owner, limit) for owner, limit in current.limits]
+            for old_package in old_packages:
+                previous = old_coverage[id(old_package)].get(key, _Coverage(frozenset()))
+                covered = covered | previous.targets
+                limits.extend(_format_coverage_limit("old", owner, limit) for owner, limit in previous.limits)
+            result.append(_TargetMapEntry(package, source, entry, locator, covered, limits=tuple(limits)))
+    for package in old_packages:
+        coverage = old_coverage[id(package)]
+        for source, entry, locator in _target_map_entries(package):
+            key = _target_map_key(package, entry, locator)
+            if key in current_keys:
+                continue
+            previous = coverage.get(key, _Coverage(frozenset()))
+            limits = tuple(_format_coverage_limit("old", owner, limit) for owner, limit in previous.limits)
+            result.append(_TargetMapEntry(package, source, entry, locator, previous.targets, True, limits))
+    limits = tuple(dict.fromkeys(limit for entry in result for limit in entry.limits))
+    return _TargetMapView(result, limits)
+
+
+def _change_target_identities(change: Change | UnitChange) -> frozenset[str]:
+    owner = change.package_id
+    if isinstance(change, Change):
+        if change.stem is None:
+            return frozenset({
+                f"{owner}:body-item:{change.module_path}:{change.item}",
+                f"{owner}:module:{change.module_path}",
+            })
+        return frozenset({
+            f"{owner}:item:{change.module_path}:{change.stem}:{change.item}",
+            f"{owner}:interface:{change.module_path}:{change.stem}",
+            f"{owner}:module:{change.module_path}",
+        })
+    if change.kind == "module":
+        return frozenset({f"{owner}:module:{change.module_path}"})
+    if change.kind == "interface":
+        return frozenset({f"{owner}:interface:{change.module_path}:{change.stem}"})
+    return frozenset()
+
+
+def _locator_covers_item(locator: StructuralLocator, change: Change) -> bool:
+    if locator.module_path != change.module_path:
+        return False
+    if locator.kind == "module":
+        return True
+    if change.stem is None:
+        return locator.kind == "body" and locator.item_name in {None, change.item}
+    return (
+        locator.kind == "interface"
+        and locator.interface_name == change.stem
+        and locator.item_name in {None, change.item}
+    )
+
+
+def _locator_covers_unit(locator: StructuralLocator, change: UnitChange) -> bool:
+    if locator.module_path != change.module_path:
+        return False
+    if change.kind == "module" or locator.kind == "module":
+        return True
+    return locator.kind == change.kind and (
+        change.kind != "interface" or locator.interface_name == change.stem
+    )
+
+
+def print_target_map_sites(
+    change: Change | UnitChange,
+    view: _TargetMapView,
+    workspace: bool = False,
+) -> None:
+    """List current or removed mappings whose direct/reference closure contains a change."""
+
+    if change.how == "new":
+        return
+    identities = _change_target_identities(change)
+    sites: list[str] = []
+    for mapped in view.entries:
+        direct = (
+            _locator_covers_item(mapped.locator, change)
+            if isinstance(change, Change)
+            else _locator_covers_unit(mapped.locator, change)
+        )
+        if not direct and not identities & mapped.covered:
+            continue
+        identifier = mapped.entry.get("id", "<missing>")
+        removed = " [removed old mapping]" if mapped.removed else ""
+        sites.append(f"  {site_path(mapped.package, mapped.source, workspace)}: mapping {identifier}: {mapped.locator.raw}{removed}")
+    if not sites:
+        return
+    if isinstance(change, Change):
+        if change.stem:
+            suffix = "" if change.default else f".{change.stem}"
+            name = f"{change.module_name}{suffix}.{change.item}"
+        else:
+            name = f"{change.module_name} body: {change.item}"
+    else:
+        name = change.name
+    print(f"## {change_heading(name, change, workspace)} (target maps)")
+    for site in dict.fromkeys(sites):
+        print(site)
+
+
+def print_target_map_limits(view: _TargetMapView) -> None:
+    """Never present unavailable old/new reference closure as complete silence."""
+
+    if view.entries and view.limits:
+        print("## Target-map closure limits")
+        for limit in view.limits:
+            print(f"  {limit}")
+
+
 def report_changes(
     old: Package,
     new: Package,
     targets: Package | list[Package],
     workspace: bool = False,
+    old_pool: list[Package] | None = None,
+    semantic_relations: dict[tuple[int, str], list] | None = None,
 ) -> None:
     changes = item_changes(old, new)
     units = unit_changes(old, new, changes)
+    target_maps = _make_target_map_view(old_pool or old, targets) if changes or units else _TargetMapView([])
+    if semantic_relations is None:
+        semantic_relations = _semantic_relation_index(site_packages(targets))
     for change in changes:
         print_reference_sites(change, targets, workspace)
     for change in units:
@@ -1066,9 +1532,12 @@ def report_changes(
     for identifier, how in decision_changes(old, new):
         print_decision_sites(identifier, how, targets, workspace)
     for change in changes:
-        print_relation_sites(change, targets, workspace)
+        print_relation_sites(change, targets, workspace, semantic_relations)
     for change in units:
         print_unit_relation_sites(change, targets, workspace, changes)
+    for change in [*changes, *units]:
+        print_target_map_sites(change, target_maps, workspace)
+    print_target_map_limits(target_maps)
 
 
 def empty_member(package_id: str, root: Path) -> Package:
@@ -1077,7 +1546,7 @@ def empty_member(package_id: str, root: Path) -> Package:
         name=package_id.rsplit("/", 1)[-1],
         id=package_id,
         manifest={"id": package_id},
-        membership={"modules": []},
+        membership={"modules": {}},
     )
 
 
@@ -1106,13 +1575,15 @@ def report_workspace(old: Package, new: Package) -> list[str]:
     if errors:
         return errors
     targets = [new, *new.workspace_members]
-    report_changes(old, new, targets, workspace=True)
+    old_pool = [old, *old.workspace_members]
+    semantic_relations = _semantic_relation_index(targets)
+    report_changes(old, new, targets, workspace=True, old_pool=old_pool, semantic_relations=semantic_relations)
     for change in exposure_changes(old, new):
         print_exposure_sites(change, old, targets, old.workspace_members)
     for package_id in sorted(set(old_members) | set(new_members)):
         old_member = old_members.get(package_id) or empty_member(package_id, old.root)
         new_member = new_members.get(package_id) or empty_member(package_id, new.root)
-        report_changes(old_member, new_member, targets, workspace=True)
+        report_changes(old_member, new_member, targets, workspace=True, old_pool=old_pool, semantic_relations=semantic_relations)
         for change in exposure_changes(old_member, new_member):
             print_exposure_sites(change, old_member, targets, old.workspace_members)
     return []
@@ -1128,8 +1599,8 @@ def parser() -> argparse.ArgumentParser:
         metavar=("OLD_WORKSPACE", "NEW_WORKSPACE"),
         help="compare workspace members by package ID and scan every current dependent",
     )
-    result.add_argument("old", metavar="OLD_DIR", nargs="?", help="old same-0.7.0 package copy")
-    result.add_argument("new", metavar="NEW_DIR", nargs="?", help="current 0.7.0 package copy")
+    result.add_argument("old", metavar="OLD_DIR", nargs="?", help="old same-0.8.0 package copy")
+    result.add_argument("new", metavar="NEW_DIR", nargs="?", help="current 0.8.0 package copy")
     return result
 
 

@@ -1,6 +1,6 @@
 +++
 kind = "consumer"
-implementation = "self"
+implements = ["default"]
 prelude = ["package", "module", "interface", "item", "decision", "uses"]
 +++
 What every [semantics.decisions.module tree] keeps across its history and its writers, and what review judges of it, for whoever writes one, person or agent, and for any tool or reviewer that checks one: [information hiding], the root, read on a [semantics.decisions.module tree]'s relations, each reading a rule, whose breach is a fact about it, or a judgement, whose breach is an opinion, naming the [sign] that points review at a candidate; and beside them, rules and judgements of its [item]s and [decision]s, and of how its writers take and record their choices.
@@ -15,28 +15,27 @@ What every [semantics.decisions.module tree] keeps across its history and its wr
 
   sign  what review reads off a [semantics.decisions.module tree] and its history, as which of its
         [item]s change together, that points it at a candidate breach of a rule whose breach is an
-        opinion, a judgement, rather than a fact: itself no breach; where a judgement names none, or
-        the history a [sign] reads is not yet written, review judges without one
+        opinion, a judgement, rather than a fact: itself no breach; where a judgement names none,
+        or the history a [sign] reads is not yet written, review judges without one
 ```
 
 ## Rules
 
 ```
-  ensures:
-    applicability  a [workflow.profile.semantic profile] attaches each principle here by its
-                   selected [workflow.profile.layer]s and the workflow whose terms it uses, their
-                   composition where it uses several, rather than by its representation; each
-                   applicable principle keeps one statement across
-                   [workflow.profile.semantic profile]s, whose [workflow.profile.profile fidelity]
-                   declares each applicable guarantee, with additional principles owned by a
-                   [workflow.profile.representation profile]; neither applicability nor a guarantee
-                   class decides whether a principle is required or recommended, or whether checking
-                   it is mechanical
+  applicability  a [workflow.profile.semantic profile] attaches each principle here by its
+                 selected [workflow.profile.layer]s and the workflow whose terms it uses, their
+                 composition where it uses several, rather than by its representation; each
+                 applicable principle keeps one statement across
+                 [workflow.profile.semantic profile]s, whose [workflow.profile.profile fidelity]
+                 declares each applicable guarantee, with additional principles owned by a
+                 [workflow.profile.representation profile]; neither [applicability] nor a guarantee
+                 class decides whether a principle is required or recommended, or whether checking
+                 it is mechanical
 
-    terms only     these [item]s speak of a [semantics.decisions.module tree] in the language's
-                   consumer semantic terms alone: its [module]s, [interface]s, [item]s, [decision]s
-                   and its history, never of how it is written or stored, nor of who writes it or
-                   how review is run
+  terms only     these [item]s speak of a [semantics.decisions.module tree] in the language's
+                 consumer semantic terms alone: its [module]s, [interface]s, [item]s, [decision]s
+                 and its history, never of how it is written or stored, nor of who writes it or
+                 how review is run
   requires:
     single responsibility  [information hiding] read on what changes together: a [module] answers to
                            one reason to change, what changes together for one reason standing
@@ -53,7 +52,7 @@ What every [semantics.decisions.module tree] keeps across its history and its wr
                    requiring of its users and of the world no more than the
                    [semantics.rich.full interface] requires, and ensuring no less than it ensures,
                    so that any implementation keeping it may stand in for another; a breach is found
-                   over the whole [semantics.design.body] or realizing [interface], no
+                   over the whole [semantics.design.body] or implementing consumer [interface], no
                    [semantics.design.pair] proving it kept, by review and, once they are designed,
                    by the [workflow.generation.tests]
     interface segregation  [information hiding] read on what users rely on: an [interface] serves
@@ -95,9 +94,10 @@ What every [semantics.decisions.module tree] keeps across its history and its wr
                    points review at splitting the [module]
     several faces  a [module] providing several [interface]s is better with no
                    [semantics.design.default interface] among them; a judgement
-    needed pairs   a [semantics.design.body] [semantics.design.pair]s an [item] of an [interface]
-                   its [module] implements only where how it is kept needs saying beyond the
-                   [semantics.design.body]'s other [item]s; a judgement
+    needed pairs   [information hiding] read on how an implementation accounts for a promise:
+                   [semantics.design.paired] requires each governed [item]'s account in each
+                   implementing [profile_base.foundation.package] that supplies it, rather than
+                   leaving pairing to a judgement of where how it is kept needs saying
 
     acyclic definitions    no [item] rests on itself through the [item]s its
                            [semantics.reference.reference]s land on and theirs in turn, but by
@@ -118,7 +118,7 @@ What every [semantics.decisions.module tree] keeps across its history and its wr
                    positively: its meaning, promise or obligation, with the relationships and
                    prohibitions that bound that subject, rather than inventories of its current
                    environment or concerns owned elsewhere; an unresolved matter stays stated as
-                   such, and each [decision] field serves its own purpose
+                   such, and each [decision] [semantics.decisions.field] serves its own purpose
     edition terms  where a [package] names a [semantics.graph.edition], no statement restates what
                    that [semantics.graph.edition] states: the [package] writes in that
                    [semantics.graph.edition]'s terms
@@ -158,9 +158,9 @@ What every [semantics.decisions.module tree] keeps across its history and its wr
                    leaves for a later run or [semantics.graph.release] to read among it; the
                    implementation decides alone what later [workflow.generation.generation activity]
                    may change unnoticed, as its data structures, algorithms, libraries and idioms,
-                   with [workflow.generation.single authority] fixing what a
-                   [workflow.generation.target] owns among those choices; whether anyone would
-                   notice is review's to judge, the rule otherwise a fact
+                   with [profile_full.composition.fact authority] fixing where every
+                   maintained fact is determined; whether anyone would notice is review's to judge,
+                   the rule otherwise a fact
     reported questions     a writer meeting a question that what it writes from leaves open, and
                            that would be noticed outside what it writes, reports it against what
                            left it open and settles it provisionally until that answers it: a
@@ -195,12 +195,14 @@ What every [semantics.decisions.module tree] keeps across its history and its wr
                    [workflow.generation.derived view] adds proposal-local dependents for its
                    proposal's closure alone, never another current graph; where a
                    [workflow.profile.semantic profile] supplies these relations mechanically,
-                   finding every such place is mechanical; where its mappings are inferred or
-                   partial, each inferred or unresolved dependent is an explicit review obligation
-                   and a finding of uncertainty, never silent success; and where discovery of a
-                   [semantics.design.unit] change, [semantics.reference.reference],
-                   [semantics.design.pair], implementing relation or
-                   [workflow.generation.provenance] is unsupported, the unresolved scope is an
+                   finding every such place is mechanical; where establishment is agentic, its
+                   writer/reviewer pair reviews the supplied dependents as inherent in that method,
+                   without method alone making coverage uncertain; where coverage is partial or
+                   unknown, every unresolved dependent scope is an explicit review obligation and a
+                   finding of uncertainty, never silent success;
+                   and where discovery of a [semantics.design.unit] change,
+                   [semantics.reference.reference], [semantics.design.pair], implementing relation
+                   or [workflow.generation.provenance] is unsupported, the unresolved scope is an
                    explicit review obligation and a finding of uncertainty, never silent success,
                    with no claim of mechanical or complete closure; whether one still holds is
                    review's to judge, the rule otherwise a fact

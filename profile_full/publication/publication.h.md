@@ -2,86 +2,102 @@
 kind = "provider"
 prelude = []
 +++
-Representation-neutral publication and workspace-level evidence: [release evidence], [selector evidence], [source evidence] and [distribution evidence] over each base [profile_base.integration.packages.package identity] and its exact [profile_base.integration.packages.selected state], plus [workspace evidence], [membership evidence], independent [workspace edition]s, optional [workspace entries] and [coordinated publication], without imposing a workspace representation or consumer publication meaning.
+Representation-neutral publication, edition and workspace-level evidence.
 
 ## Structure
 
 ```
-  release evidence   a discovered release declaration for a
-                     [profile_base.integration.packages.package identity], preserving its
-                     [profile_base.integration.packages.version], exact
-                     [profile_base.integration.packages.selected state], concrete form, place and
-                     source attachments
-  selector evidence  a discovered requirement or selector declaration, preserving its target
-                     [profile_base.integration.packages.package identity], spelling, place and
-                     requested state without treating the selector as an exact
-                     [profile_base.integration.packages.selected state]
-  source evidence    the declared source location and revision evidence for a package or release,
-                     kept distinct from its [profile_base.integration.packages.package identity] and
-                     preserving exact content or revision identifiers where supplied
-  distribution evidence    the declared means and integrity evidence by which exact package content
-                           is delivered, preserving content digests, locations and distribution
-                           declarations without replacing
-                           [profile_base.integration.packages.selected state] or requiring a lock
-  workspace evidence       a discovered workspace declaration in a
-                           [profile_base.foundation.artifact], preserving its opaque identity,
-                           concrete form, place and attached declarations without making the
-                           workspace a [profile_base.foundation.package]
-  membership evidence      the association of a [workspace evidence] with each member
-                           [profile_base.integration.packages.package identity] and its declared
-                           location, preserving independent member declarations and exact membership
-                           evidence
-  workspace edition  the edition declaration applying to a [workspace evidence]'s own artifacts,
-                     carrying its opaque identity independently of every member's edition
-  workspace entries  the optional [profile_full.intent.entry occurrence]s attached directly to a
-                     [workspace evidence], preserving [profile_full.intent.entry identity], fields,
-                     references and place without attaching them to a member module's sight
-  coordinated publication  the declared shared-version and coordinated-release relations among
-                           [membership evidence] and [release evidence], preserving publication
-                           order declarations without treating the workspace as a published
-                           [profile_base.foundation.package]
+  source locator       the ecosystem-owned [profile_base.foundation.reference] that designates one
+                       selection of a [profile_base.foundation.package] by where it is found and at
+                       which revision, preserving its exact content or revision identifiers where
+                       supplied; the [profile_base.integration.packages.selector] says which package
+                       is wanted and the [source locator] says where it is found, and the
+                       [source locator] changes when hosting moves while the package's
+                       [profile_base.integration.packages.identity] does not
+  exposure  a discovered declared association of a name or path with a whole
+            [profile_full.design.interface] of a [profile_base.foundation.package], identifying
+            that [profile_full.design.interface] and carrying its exact content and place under the
+            [profile_base.integration.packages.state]
+  dependency authorization  the evidence authorizing a [profile_base.foundation.package]'s
+                            [profile_base.foundation.reference]s to land on another
+                            [profile_base.foundation.package]'s [exposure]s, read from
+                            [profile_base.integration.packages.map package] for the package and, for
+                            each declared [profile_base.foundation.dependency] whose designating
+                            [profile_base.foundation.reference] is a
+                            [profile_base.integration.packages.selector], from
+                            [profile_base.integration.packages.select package] for that reference
+                            and then [profile_base.integration.packages.map package] for the exact
+                            reference it returns; where the designating reference already
+                            designates its package exactly, directly from
+                            [profile_base.integration.packages.map package]; in either case the
+                            target's [profile_base.integration.packages.identity] and
+                            [profile_base.integration.packages.state] supply the target evidence
+
+  release evidence     a discovered declaration that one [profile_base.foundation.package] is
+                       published at one [profile_base.integration.packages.version] under its
+                       ecosystem's own mechanics, preserving its
+                       [profile_base.integration.packages.identity],
+                       [profile_base.integration.packages.version], exact
+                       [profile_base.integration.packages.state], concrete form, place and source
+                       attachments
+  distribution evidence     the declared means and integrity evidence by which a
+                            [profile_base.foundation.package]'s content is delivered under its
+                            ecosystem's own publication and integrity rules, preserving content
+                            digests, locations and distribution declarations without replacing
+                            [profile_base.integration.packages.state]
+  edition identity     the exact identity of the language edition named for a
+                       [profile_base.foundation.package]'s or a
+                       [profile_base.foundation.workspace]'s own artifacts, joined to that edition's
+                       [profile_base.integration.packages.identity] and
+                       [profile_base.integration.packages.state] rather than to a [source locator]
+                       or [profile_base.integration.packages.selector] alone
+  workspace evidence   a discovered [profile_base.foundation.workspace] declaration in a
+                       [profile_base.foundation.artifact], preserving its concrete form, place and
+                       attached declarations
+  membership evidence  the association of a [workspace evidence] with each member
+                       [profile_base.integration.packages.identity] and its declared location,
+                       preserving independent member declarations and exact evidence of membership
 ```
 
 ## Rules
 
 ```
-  requires:
-    publication authority     release, selector, source, distribution and workspace declarations
-                              retain their ecosystem owners, with base
-                              [profile_base.integration.packages.package identity],
-                              [profile_base.integration.packages.version],
-                              [profile_base.integration.packages.dependency mapping] and
-                              [profile_base.integration.packages.selected state] supplying the
-                              common evidence; this provider adds no metadata mirror or resolver
-                              authority
-    release exactness     every [release evidence] joins
-                          [profile_base.integration.packages.package identity], base
-                          [profile_base.integration.packages.version] and exact
-                          [profile_base.integration.packages.selected state]; a [selector evidence]
-                          alone never supplies an exact release
-    source and integrity  every [source evidence] keeps location distinct from
-                          [profile_base.integration.packages.package identity], and
-                          [distribution evidence] carries exact content and integrity evidence where
-                          supplied; base [profile_base.integration.packages.lock evidence] remains
-                          optional and never replaces exact selection
-    membership completeness   every member of a [workspace evidence] yields [membership evidence]
-                              and every member's independent edition declaration is preserved, with
-                              no member inheriting the [workspace edition] and no unlisted member
-                              invented from storage alone
-    workspace entry evidence  every supplied workspace entry yields
-                              [profile_full.intent.entry occurrence] evidence attached through
-                              [workspace entries], preserving entry fields and references while
-                              giving no member module ownership or sight over it
-    coordination evidence     every [coordinated publication] preserves shared-version and
-                              coordinated-release declarations and their stated dependency order,
-                              without making the [workspace evidence] a
-                              [profile_base.foundation.package] or inferring an undeclared release
-                              relation
-    workspace uncertainty     unsupported, ambiguous or incomplete workspace, membership, edition,
-                              entry or coordination uncertainty yields a
-                              [profile_base.integration.references.uncertain finding] naming the
-                              affected declaration and unsupported representation scope
-  open:
-    noncanonical workspace form  the concrete representation and resolver of a noncanonical
-                                 workspace wait for a future profile and are not designed
+  publication declaration coverage  in the [profile_base.foundation.artifact]s the caller supplies,
+                                    every source declaration yields a [source locator], every
+                                    release declaration yields [release evidence] and every
+                                    distribution declaration yields [distribution evidence]; any
+                                    source, release or distribution declaration whose required
+                                    evidence is not established yields
+                                    [profile_base.integration.finding.uncertain] naming the affected
+                                    declaration and open evidence
+  surface exactness       in the [profile_base.foundation.artifact]s the caller supplies, every
+                          [exposure] declaration yields an [exposure]; every supplied [exposure]
+                          identifies its target and has [profile_base.foundation.identity]; only
+                          root-reachable [exposure]s form that surface, while missing, ambiguous,
+                          partial or unsupported reading yields a
+                          [profile_base.integration.finding.uncertain] naming the affected scope and
+                          no claim of a complete public surface
+  authorized crossing     every [profile_base.foundation.reference] crossing a
+                          [profile_base.foundation.package] boundary has [dependency authorization]
+                          through a declared [profile_base.foundation.dependency] and lands only on
+                          what a root-reachable target [exposure] makes available; a crossing
+                          reference whose target or dependency no means establishes yields a
+                          [profile_base.integration.finding.uncertain] naming the reference
+  edition exactness       every [profile_base.foundation.package] or
+                          [profile_base.foundation.workspace] edition declaration in the
+                          [profile_base.foundation.artifact]s the caller supplies yields an
+                          [edition identity]; every [edition identity] joins its named edition to
+                          base [profile_base.integration.packages.state] exact enough to recover the
+                          prelude names of that edition's own
+                          [profile_base.foundation.artifact]s, with no edition inherited between
+                          independent package or workspace declarations; an edition whose state no
+                          means establishes yields a
+                          [profile_base.integration.packages.uncertain package]
+  workspace completeness  every [profile_base.foundation.workspace] declaration in the
+                          [profile_base.foundation.artifact]s the caller supplies yields
+                          [workspace evidence]; every declared member of a [workspace evidence]
+                          yields [membership evidence], no member is invented from storage alone,
+                          and a workspace, membership or edition declaration that no means
+                          establishes yields a [profile_base.integration.finding.uncertain] naming
+                          the affected declaration and the unsupported representation scope
 ```
