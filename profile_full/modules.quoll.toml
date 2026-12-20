@@ -1,1 +1,6 @@
-modules = ["intent", "design", "references", "publication", "composition"]
+[modules]
+intent = "intent"
+design = "design"
+naming = "naming"
+publication = "publication"
+composition = "composition"

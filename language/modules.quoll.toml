@@ -1,1 +1,4 @@
-modules = ["semantics", "workflow", "principles"]
+[modules]
+semantics = "semantics"
+workflow = "workflow"
+principles = "principles"

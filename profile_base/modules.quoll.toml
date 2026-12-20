@@ -1,1 +1,3 @@
-modules = ["foundation", "integration"]
+[modules]
+foundation = "foundation"
+integration = "integration"

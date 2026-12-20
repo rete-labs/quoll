@@ -1,9 +1,14 @@
 +++
 prelude = []
 +++
-**FOUNDATION-1. Define the shared core concepts directly in one self-contained consumer foundation, distinguishing [artifact] representations from [unit]s with [identity], [reference] [target]s from derived-[unit] authority, and [item] members from [unit] containers.**
-*Stated by* [identity], [artifact], [unit], [target], [reference] and [item].
-*Because* consumers and provider integrations need the same core concepts without duplicate authority, while representation and derivation concerns change for reasons of their own.
-*Accepting* qualified names where fuller consumer [interface]s extend these concepts, an empty prelude so that foundation uses no other [interface], and core terms that prescribe no concrete notation, profile or workflow.
-*Rejected* redefining the core terms in each consumer; identifying an [artifact] with the [unit] its statements concern; treating a [reference] [target] as a derived-[unit] authority role; treating every [item] as a [unit] or container; and imposing a full consumer ontology on provider integration.
-*Formerly* FOUNDATION-1
+**FOUNDATION-1.** *Superseded by* FOUNDATION-2
+
+**FOUNDATION-2.** *Superseded by* FOUNDATION-3
+
+**FOUNDATION-3.** *Superseded by* FOUNDATION-4
+
+**FOUNDATION-4. Define the shared core concepts directly in one self-contained consumer foundation, distinguishing [artifact] representations from [unit] containers, a [reference] from the [target] it designates, which is anything with [identity] rather than a role, and [item] members from the [unit]s that hold them; define [implementation] as the relation through which what an [item] or a [unit] offers is carried out by itself or by another, whose sides among [item]s are [item declaration] and [item implementation], either of which an [item] may carry without the other, and which may coincide in one [item]; and define [pair] as the one [target] an [item declaration] and the [item implementation] carrying it out form together.**
+*Stated by* [statement], [identity], [unit], [item], [implementation], [item declaration], [item implementation], [pair], [artifact], [target], [reference], [module], [module tree], [package], [dependency] and [workspace].
+*Because* every representation has these, so consumers and provider integrations need the same core concepts without duplicate authority, and a designation is abstract here, its concrete form belonging to the provider that reads it. What an [item] offers and what carries it out are different parts that change for different reasons, and carrying out what another offers is one relation wherever it holds, so the shared core states it once and each scale applies it. One [reference] designates one [target], so an [item declaration] and the [item implementation] carrying it out need a [target] that neither half's [identity] alone is.
+*Accepting* qualified names where fuller consumer interfaces extend these concepts, the open [unit] notion among them needing no extension mechanism, an empty prelude so that foundation uses no other interface, core terms that prescribe no concrete notation, profile or workflow, a [unit] that need not bear [identity], an identified [artifact] that is a [target] and no [unit], and a [package] that bears [identity], which a profile may assign from the ecosystem's mandatory name where the ecosystem has none natively, an unnamed [workspace] being no [package]; and two [item]s carrying one [item declaration] out being two [pair]s.
+*Rejected* redefining the core terms in each consumer; identifying an [artifact] with the [unit] its [statement]s concern; treating a [reference] [target] as a role rather than anything with [identity]; treating every [item] as a [unit] or container; imposing a full consumer ontology on provider integration; a construct that exists only in Quoll's semantic layer rather than an abstraction of what any representation has; and the former choice, `declaration` and `implementation` as an [item]'s two parts, which every [item] has.

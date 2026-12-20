@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 
 
@@ -13,10 +14,103 @@ TEST_DIR = Path(__file__).resolve().parent
 SCRIPTS = TEST_DIR.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from quollcheck import check_workspace, load_package  # noqa: E402
-from ref_sites import exposure_changes, public_interface_spellings  # noqa: E402
+from quollcheck import _opener, _parse_view, _view_blocks, check_workspace, load_package  # noqa: E402
+from ref_sites import exposure_changes, item_changes, public_interface_spellings, unit_changes  # noqa: E402
 
 PID = "pkg:quoll/example.com/demo"
+
+
+def module_mapping(modules) -> str:
+    return "[modules]\n" + "".join(
+        f"\"{module.replace('/', '.')}\" = \"{module}\"\n" for module in modules
+    )
+
+
+def define_unmarked_structure(text: str) -> str:
+    """Mark an ordinary consumer header's unmarked Structure items `defines:`.
+
+    An unmarked item is implementation-required in every view, so a fixture header
+    whose Structure items are self-contained declarations says so.
+    """
+
+    lines = text.splitlines(keepends=True)
+    edits = []
+    for view, start, end in _view_blocks(lines):
+        if view != "Structure":
+            continue
+        parsed = _parse_view(lines, start, end)
+        runs = []
+        run = []
+        for item in parsed:
+            if item.direction is None and item.impl is None:
+                run.append(item)
+            elif run:
+                runs.append(run)
+                run = []
+        if run:
+            runs.append(run)
+        candidates = [
+            len(lines[index]) - len(lines[index].lstrip(" "))
+            for index in range(start, end)
+            if lines[index].strip() and not lines[index].lstrip(" ").startswith("\t")
+        ]
+        if not candidates:
+            continue
+        base = min(candidates)
+        for items in runs:
+            first = items[0].line - 1
+            stop = end
+            for index in range(first + 1, end):
+                raw = lines[index]
+                indent = len(raw) - len(raw.lstrip(" "))
+                if indent == base and raw.strip() and _opener(raw.strip()) is not None:
+                    stop = index
+                    break
+            edits.append((first, stop, base))
+    for first, stop, base in reversed(edits):
+        newline = "\r\n" if lines[first].endswith("\r\n") else "\n"
+        for index in range(first, stop):
+            if lines[index].strip():
+                lines[index] = "  " + lines[index]
+        lines.insert(first, " " * base + "defines:" + newline)
+    return "".join(lines)
+
+
+def front_matter(text: str) -> dict:
+    """Parse a fixture's front matter; absent or malformed matter has no keys."""
+
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "+++":
+        return {}
+    try:
+        closing = lines.index("+++", 1)
+    except ValueError:
+        return {}
+    try:
+        return tomllib.loads("\n".join(lines[1:closing]))
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def own_interface_name(relative: str, package_name: str = "demo") -> str:
+    """Return the name by which a header's own interface answers in `implements`."""
+
+    name = relative.rsplit("/", 1)[-1]
+    stem = name.removesuffix(".private.h.md").removesuffix(".h.md")
+    module = relative.rsplit("/", 1)[0] if "/" in relative else ""
+    module_name = module.rsplit("/", 1)[-1] if module else package_name
+    if name.endswith(".h.md") and not name.endswith(".private.h.md") and stem == module_name:
+        return "default"
+    return stem
+
+
+def declares_self(front: dict, own_name: str) -> bool:
+    """Tell whether a header declares self implementation, in either notation."""
+
+    if front.get("implementation") == "self":
+        return True
+    implements = front.get("implements")
+    return isinstance(implements, list) and own_name in implements
 
 
 class CommandFixtures(unittest.TestCase):
@@ -40,7 +134,7 @@ class CommandFixtures(unittest.TestCase):
         modules: tuple[str, ...] = ("mod",),
         dependencies: tuple[str, ...] = (),
         name: str = "demo",
-        edition: str = "0.7.0",
+        edition: str = "0.8.0",
     ) -> Path:
         package_id = PID if name == "demo" else f"pkg:quoll/example.com/{name}"
         dependency_text = ", ".join(f'"{dependency}"' for dependency in dependencies)
@@ -52,7 +146,7 @@ class CommandFixtures(unittest.TestCase):
         self.write(
             root,
             "modules.quoll.toml",
-            "modules = [" + ", ".join(f'"{module}"' for module in modules) + "]\n",
+            module_mapping(modules),
         )
         self.write(root, "package.lock.quoll.toml", "dependencies = []\n")
         supplied = {
@@ -97,18 +191,21 @@ class CommandFixtures(unittest.TestCase):
                 return text.replace("+++\n", '+++\nkind = "consumer"\n', 1)
             return '+++\nkind = "consumer"\n+++\n' + text
 
-        def self_header(text: str) -> str:
+        def header_text(relative: str, text: str) -> str:
             text = with_kind(text)
-            if (
-                'kind = "provider"' in text
-                or "kind = 'provider'" in text
-                or "## Flow" in text
-                or re.search(r"(?m)^implementation\s*=", text) is not None
-            ):
+            front = front_matter(text)
+            if front.get("kind") == "provider" or declares_self(front, own_interface_name(relative, name)):
                 return text
-            if text.startswith("+++\n"):
-                return text.replace("+++\n", '+++\nimplementation = "self"\n', 1)
-            return '+++\nimplementation = "self"\n+++\n' + text
+            if relative in implemented_headers:
+                # An owning body supplies its interface's unmarked items.
+                return text
+            return define_unmarked_structure(text)
+
+        def standalone_header(relative: str, text: str) -> str:
+            text = header_text(relative, text)
+            if 'kind = "provider"' in text or "kind = 'provider'" in text or "## Flow" in text:
+                return text
+            return text.replace("+++\n", "+++\n\n", 1)
 
         def explicit_default(text: str) -> str:
             implements_line = next((line for line in text.splitlines() if line.startswith("implements")), "")
@@ -121,20 +218,21 @@ class CommandFixtures(unittest.TestCase):
             return '+++\nimplements = ["default"]\n+++\n' + text
 
         root_header = f"{name}.h.md"
-        self.write(root, root_header, self_header("Root.\n") if root_header not in implemented_headers else with_kind("Root.\n"))
+        self.write(root, root_header, standalone_header(root_header, "Root.\n") if root_header not in implemented_headers else header_text(root_header, "Root.\n"))
         for module in modules:
             leaf = module.rsplit("/", 1)[-1]
             header = f"{module}/{leaf}.h.md"
-            self.write(root, header, self_header("Module.\n") if header not in implemented_headers else with_kind("Module.\n"))
+            self.write(root, header, standalone_header(header, "Module.\n") if header not in implemented_headers else header_text(header, "Module.\n"))
         for relative, text in supplied.items():
             if relative.endswith(".h.md"):
-                text = with_kind(text)
+                if relative not in implemented_headers:
+                    text = standalone_header(relative, text)
+                else:
+                    text = header_text(relative, text)
             if relative in body_defaults:
                 default_text = supplied.get(body_defaults[relative], "")
                 if 'kind = "provider"' not in default_text and "kind = 'provider'" not in default_text:
                     text = explicit_default(text)
-            elif relative.endswith(".h.md") and relative not in implemented_headers:
-                text = self_header(text)
             self.write(root, relative, text)
         return root
 
@@ -143,8 +241,8 @@ class CommandFixtures(unittest.TestCase):
         root: Path,
         decisions: str,
         *,
-        workspace_edition: str = "0.7.0",
-        member_edition: str = "0.7.0",
+        workspace_edition: str = "0.8.0",
+        member_edition: str = "0.8.0",
     ) -> Path:
         self.write(
             root,
@@ -180,7 +278,7 @@ class MainCommandCase(CommandFixtures):
         self.assertEqual(0, clean.returncode, clean.stderr)
         self.assertIn("errors: 0; reviews: 0", clean.stdout)
 
-        self.write(self.current, "mod/mod.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\nA [missing].\n')
+        self.write(self.current, "mod/mod.h.md", '+++\nkind = "consumer"\n+++\nA [missing].\n')
         broken = self.run_command("check_package.py", self.current)
         self.assertEqual(1, broken.returncode)
         self.assertIn("semantic.resolved", broken.stdout)
@@ -498,7 +596,7 @@ class MainCommandCase(CommandFixtures):
                     +++
                     ## Flow
                     ```
-                      impl [one]:
+                      implements [one]:
                         pair one    mentions shared thing and [shared thing]
                     ```
                     """,
@@ -521,6 +619,63 @@ class MainCommandCase(CommandFixtures):
         self.assertNotIn("write [named_item]", review.stdout)
         self.assertNotIn("semantic.resolved", review.stdout)
         self.assertEqual("", review.stderr)
+
+    def test_bare_review_excludes_opener_syntax_and_keeps_ordinary_candidates(self) -> None:
+        self.make_current(self.current, modules=())
+        openers = """\
+            +++
+            kind = "provider"
+            +++
+            Provider.
+            ## Structure
+            ```
+              defines:
+                defines    declaration responsibility
+                ordinary    self-contained declaration
+              implements [default]:
+                implements    pair responsibility
+            ```
+            ## Rules
+            ```
+              requires:
+                requires    consumer obligation
+              open:
+                open    unsettled rule
+            ```
+            """
+        self.write(self.current, "demo.h.md", openers)
+        result = self.run_command("check_bare.py", self.current, "--review")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("errors: 0; reviews: 0\n", result.stdout)
+
+        ordinary = openers.replace("Provider.\n", "Provider names ordinary in prose.\n")
+        self.write(self.current, "demo.h.md", ordinary)
+        result = self.run_command("check_bare.py", self.current, "--review")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(
+            "demo.h.md:4: review prose.bare-word ordinary: ambiguous bare item name; "
+            "write [ordinary] if this use names the item; occurrence count 1\n"
+            "errors: 0; reviews: 1\n",
+            result.stdout,
+        )
+        self.assertNotIn("prose.bare-word defines", result.stdout)
+        self.assertNotIn("prose.bare-word implements", result.stdout)
+
+        # `ensures` and `impl` are retired notation: an item so named is an
+        # ordinary word now.
+        former = openers.replace(
+            "                ordinary    self-contained declaration\n",
+            "                ordinary    self-contained declaration\n                ensures    former core word\n",
+        ).replace("Provider.\n", "Provider names ensures and impl in prose.\n")
+        self.write(self.current, "demo.h.md", former)
+        result = self.run_command("check_bare.py", self.current, "--review")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(
+            "demo.h.md:4: review prose.bare-word ensures: ambiguous bare item name; "
+            "write [ensures] if this use names the item; occurrence count 1\n"
+            "errors: 0; reviews: 1\n",
+            result.stdout,
+        )
 
     def test_bare_command_filters_all_other_families(self) -> None:
         self.make_current(
@@ -570,13 +725,13 @@ class MainCommandCase(CommandFixtures):
         self.assertNotIn("markdown.atx-heading", result.stdout)
 
         valid = (
-            "# Title\n## Structure\n```\n  item    valid\n```\n"
+            "# Title\n## Structure\n```\n  defines:\n    item    valid\n```\n"
             "### Three\n#### Four\n##### Five\n###### Six\n"
             "~~~text\nSetext one\n==========\nSetext two\n----------\n"
             + "\n".join(variants)
             + "\n~~~\n"
         )
-        self.write(self.current, "mod/mod.h.md", '+++\nkind = "consumer"\nimplementation = "self"\n+++\n' + valid)
+        self.write(self.current, "mod/mod.h.md", '+++\nkind = "consumer"\n+++\n' + valid)
         result = self.run_command("check_package.py", self.current)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
@@ -664,6 +819,44 @@ class MainCommandCase(CommandFixtures):
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     self.assertNotIn("prose.bare-compound", result.stdout)
 
+    def test_bare_command_scans_opaque_views_but_not_their_later_literal_blocks(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "mod/mod.h.md": """\
+                    +++
+                    kind = "provider"
+                    +++
+                    Provider.
+                    ## Vendor View
+                    ```
+                      source locator    definition
+                      use               mentions source locator
+                    ```
+                    ```
+                      source locator    later literal must not add an occurrence
+                    ```
+                    """
+            },
+        )
+        result = self.run_command("check_bare.py", self.current)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("prose.bare-compound source locator", result.stdout)
+        self.assertIn("occurrence count 1", result.stdout)
+        self.assertIn("write [source locator]", result.stdout)
+
+    def test_080_bare_command_fails_closed_on_previous_current_and_baseline(self) -> None:
+        self.make_current(self.current, edition="0.7.0")
+        previous = self.run_command("check_bare.py", self.current, "--review")
+        self.assertEqual(1, previous.returncode, previous.stdout + previous.stderr)
+        self.assertIn("manifest.edition", previous.stdout)
+        self.assertIn("only 0.8.0 is supported", previous.stdout)
+        self.make_current(self.current)
+        self.make_current(self.baseline, edition="0.7.0")
+        baseline = self.run_command("check_bare.py", self.current, "--base", self.baseline)
+        self.assertEqual(1, baseline.returncode, baseline.stdout + baseline.stderr)
+        self.assertIn("unsupported baseline edition 0.7.0", baseline.stdout)
+
     def test_check_part_is_always_a_migration_shim(self) -> None:
         for arguments in ((), ("header", "decisions", "MOD"), ("--help",)):
             with self.subTest(arguments=arguments):
@@ -677,7 +870,7 @@ class MainCommandCase(CommandFixtures):
 
 class LifetimePlanCommandCase(CommandFixtures):
     def write_workspace(self, root: Path, members: tuple[str, ...]) -> None:
-        self.write(root, "workspace.quoll.toml", 'packages = [' + ", ".join(f'"{member}"' for member in members) + ']\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.quoll.toml", 'packages = [' + ", ".join(f'"{member}"' for member in members) + ']\nedition = "0.8.0"\ndescription = "Workspace."\n')
         self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
 
     def scoped_fixture(self, name: str):
@@ -822,7 +1015,7 @@ class ReferenceSitesCase(CommandFixtures):
                 "mod/mod.body.md": """\
                     ## Rules
                     ```
-                      impl [default]:
+                      implements [default]:
                         thing    pairing
                     ```
                     """,
@@ -849,11 +1042,119 @@ class ReferenceSitesCase(CommandFixtures):
         self.assertIn("## mod.thing (relations)", result.stdout)
         self.assertIn('consumer/consumer.h.md:3: includes = ["mod.default"]', result.stdout)
         self.assertIn('consumer/consumer.body.md:2: implements = ["default", "mod.default"]', result.stdout)
-        self.assertIn("mod/mod.body.md:6: impl [default]:", result.stdout)
+        self.assertIn("mod/mod.body.md:6: implements [default]:", result.stdout)
         self.assertIn(
             "mod/mod.body.md: the body of [mod], implementing its default",
             result.stdout,
         )
+
+    def test_dependent_inventory_uses_opaque_and_literal_view_boundaries(self) -> None:
+        for root, statement in ((self.baseline, "old"), (self.current, "new")):
+            self.make_current(
+                root,
+                {
+                    "mod/mod.h.md": f'+++\nkind = "provider"\n+++\nProvider.\n## Structure\n```\n  thing    {statement}\n```\n',
+                },
+                modules=("mod", "consumer"),
+            )
+        self.write(
+            self.current,
+            "consumer/consumer.h.md",
+            """\
+                +++
+                kind = "provider"
+                +++
+                Consumer.
+                ```text
+                [mod.thing] leading literal
+                ```
+                ## Vendor View
+                ```
+                  opaque    [mod.thing]
+                ```
+                ```
+                  repeated    [mod.thing]
+                ```
+                ## Structure
+                ```
+                  standard    [mod.thing]
+                ```
+                ## Structure
+                ```
+                  duplicate    [mod.thing]
+                ```
+                ## No Block
+                Prose [mod.thing].
+                """,
+        )
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(3, result.stdout.count("consumer/consumer.h.md:"), result.stdout)
+        self.assertIn("opaque    [mod.thing]", result.stdout)
+        self.assertIn("standard    [mod.thing]", result.stdout)
+        self.assertIn("Prose [mod.thing]", result.stdout)
+        self.assertNotIn("repeated", result.stdout)
+        self.assertNotIn("duplicate", result.stdout)
+        self.assertNotIn("leading literal", result.stdout)
+
+    def test_body_presence_without_default_relation_is_not_a_default_implementation_site(self) -> None:
+        for root, statement in ((self.baseline, "old"), (self.current, "new")):
+            self.make_current(
+                root,
+                {
+                    "mod/mod.h.md": f'+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  thing    {statement}\n```\n',
+                    "mod/api.h.md": '+++\nkind = "provider"\n+++\nProvider.\n',
+                },
+            )
+            self.write(root, "mod/mod.body.md", '+++\nimplements = ["api"]\n+++\nBody without a default relation.\n')
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("## mod.thing (changed)", result.stdout)
+        self.assertNotIn("the body of [mod]", result.stdout)
+
+    def test_alias_qualified_default_body_relation_is_retained(self) -> None:
+        for root, statement in ((self.baseline, "old"), (self.current, "new")):
+            self.make_current(
+                root,
+                {
+                    "mod/mod.h.md": f'+++\nkind = "consumer"\n+++\nConsumer.\n## Structure\n```\n  thing    {statement}\n```\n',
+                },
+            )
+            self.write(
+                root,
+                "mod/mod.body.md",
+                '+++\nimplements = ["me"]\n[aliases]\nme = "mod.default"\n+++\nAliased owning body.\n',
+            )
+            checked = self.run_command("check_package.py", root, "--review")
+            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("## mod.thing (changed)", result.stdout)
+        self.assertIn(
+            "  mod/mod.body.md: the body of [mod], implementing its default\n",
+            result.stdout,
+        )
+
+    def test_alias_to_another_interface_is_not_a_default_body_site(self) -> None:
+        for root, statement in ((self.baseline, "old"), (self.current, "new")):
+            self.make_current(
+                root,
+                {
+                    "mod/mod.h.md": f'+++\nkind = "consumer"\nimplements = ["default"]\n+++\nSelf consumer.\n## Structure\n```\n  thing    {statement}\n```\n',
+                    "mod/api.h.md": '+++\nkind = "provider"\n+++\nProvider.\n',
+                },
+            )
+            self.write(
+                root,
+                "mod/mod.body.md",
+                '+++\nimplements = ["me"]\n[aliases]\nme = "api"\n+++\nBody for another provider.\n',
+            )
+            checked = self.run_command("check_package.py", root, "--review")
+            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("## mod.thing (changed)", result.stdout)
+        self.assertNotIn("the body of [mod]", result.stdout)
 
     def test_renamed_root_decisions_files_correspond_by_module(self) -> None:
         self.make_current(self.baseline, {"old.decisions.md": "**D1. Original**\n"})
@@ -1043,11 +1344,317 @@ class ReferenceSitesCase(CommandFixtures):
         self.assertEqual({terminal}, paths[(f"m{edges - 1}", f"m{edges - 1}")])
 
 
+class MappedLayoutCommandCase(CommandFixtures):
+    def mapped_package(self, root: Path, location: str, statement: str, *, target_map: bool = False) -> None:
+        self.make_current(
+            root,
+            {
+                "artifact/artifact.h.md": '+++\nkind = "consumer"\n+++\nContract.\n## Structure\n```\n  thing    contract\n```\n',
+                "artifact/artifact.body.md": f'+++\nimplements = ["default"]\n+++\nBody.\n## Structure\n```\n  thing    {statement}\n```\n',
+            },
+            modules=("artifact",),
+        )
+        destination = root / location
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        (root / "artifact").rename(destination)
+        self.write(root, "modules.quoll.toml", f'[modules]\nartifact = "{location}"\n')
+        manifest = (root / "package.quoll.toml").read_text(encoding="utf-8")
+        self.write(
+            root,
+            "package.quoll.toml",
+            manifest + '[realizations]\nrust = { root = "pkg:cargo/demo", members = [{ native = "pkg:cargo/demo", profile = "rust", path = "." }] }\n',
+        )
+        if target_map:
+            self.write(
+                root,
+                f"{location}/target-map.quoll.toml",
+                '[[mappings]]\nid = "body_change"\nsources = ["demo.artifact@body.thing"]\ntargets = ["artifact::thing@body"]\n',
+            )
+
+    def test_080_physical_remapping_preserves_item_module_and_public_identity(self) -> None:
+        self.mapped_package(self.baseline, "old/artifact", "same")
+        self.mapped_package(self.current, "src/config/artifact", "same")
+        old = load_package(self.baseline, baseline=True)
+        new = load_package(self.current)
+        self.assertEqual([], old.findings)
+        self.assertEqual([], new.findings)
+        self.assertEqual([], item_changes(old, new))
+        self.assertEqual([], unit_changes(old, new, []))
+        self.assertEqual(public_interface_spellings(old), public_interface_spellings(new))
+        self.assertEqual("artifact", new.module_map["artifact"].path)
+        self.assertEqual("src/config/artifact", new.module_map["artifact"].location)
+
+    def test_080_ref_sites_reports_mapped_module_local_target_map(self) -> None:
+        self.mapped_package(self.baseline, "src/config/artifact", "old", target_map=True)
+        self.mapped_package(self.current, "src/config/artifact", "new", target_map=True)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("artifact body: thing (target maps)", result.stdout)
+        self.assertIn("src/config/artifact/target-map.quoll.toml: mapping body_change: demo.artifact@body.thing", result.stdout)
+
+
+    def closure_fixture(
+        self,
+        root: Path,
+        contract: str,
+        generated: str,
+        *,
+        mapping: bool = True,
+        relation: bool = False,
+        external: bool = False,
+    ) -> None:
+        dependencies = ("pkg:quoll/example.com/dep@v1.0.0",) if external else ()
+        self.make_current(
+            root,
+            {
+                "contract/contract.h.md": f'+++\nkind = "provider"\n+++\n## Structure\n```\n  run    {contract}\n```\n',
+                "generated/generated.h.md": '+++\nkind = "consumer"\n' + ("" if relation else '') + '+++\nGenerated.\n',
+                "generated/generated.body.md": f'{("+++\nimplements = [\"contract\"]\n+++\n") if relation else ""}## Structure\n```\n  run    {generated} [contract.run]{(" [dep.api.run]" if external else "")}\n```\n',
+            },
+            modules=("contract", "generated"),
+            dependencies=dependencies,
+        )
+        for logical, location in (("contract", "design/contract"), ("generated", "src/generated")):
+            destination = root / location
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            (root / logical).rename(destination)
+        self.write(root, "modules.quoll.toml", '[modules]\ncontract = "design/contract"\ngenerated = "src/generated"\n')
+        manifest = (root / "package.quoll.toml").read_text(encoding="utf-8")
+        self.write(root, "package.quoll.toml", manifest + '[realizations]\nrust = { root = "pkg:cargo/demo", members = [{ native = "pkg:cargo/demo", profile = "rust", path = "." }] }\n')
+        if mapping:
+            self.write(root, "src/generated/target-map.quoll.toml", '[[mappings]]\nid = "generated"\nsources = ["demo.generated@body"]\ntargets = ["generated::run@body"]\n')
+
+    def test_structural_locator_dependents_cover_units_items_and_selections(self) -> None:
+        self.mapped_package(self.baseline, "src/config/artifact", "old")
+        self.mapped_package(self.current, "src/config/artifact", "new")
+        for root, statement in ((self.baseline, "old"), (self.current, "new")):
+            self.write(
+                root,
+                "src/config/artifact/contract.private.h.md",
+                f'+++\nkind = "consumer"\n+++\nPrivate.\n## Structure\n```\n  hidden    {statement}\n```\n',
+            )
+        header = self.current / "src/config/artifact/artifact.h.md"
+        header.write_text(
+            header.read_text(encoding="utf-8")
+            .replace("Contract.", "Current contract.")
+            .replace("thing    contract", "thing    changed"),
+            encoding="utf-8",
+        )
+        body = self.current / "src/config/artifact/artifact.body.md"
+        body.write_text(body.read_text(encoding="utf-8").replace("Body.", "Current body."), encoding="utf-8")
+        self.write(
+            self.current,
+            "inspect.h.md",
+            """\
+                +++
+                kind = "consumer"
+                +++
+                Structural [demo.artifact], [demo.artifact@interface], [demo.artifact@body],
+                [demo.artifact@interface.thing], [demo.artifact@body.thing], and
+                [demo.artifact.contract.hidden].
+                """,
+        )
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        for text in (
+            "demo.artifact]",
+            "demo.artifact@interface]",
+            "demo.artifact@body]",
+            "demo.artifact@interface.thing]",
+            "demo.artifact@body.thing]",
+            "demo.artifact.contract.hidden]",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(text, result.stdout)
+        self.assertIn("## artifact body: thing (changed)", result.stdout)
+        self.assertIn("## artifact.contract.hidden (changed)", result.stdout)
+
+    def test_r2_f1_reference_closure_and_removed_old_mapping(self) -> None:
+        removed = self.temp / "removed"
+        self.closure_fixture(self.baseline, "old contract", "old implementation")
+        self.closure_fixture(self.current, "new contract", "new implementation")
+        self.closure_fixture(removed, "new contract", "new implementation", mapping=False)
+        self.write(removed, "src/generated/target-map.quoll.toml", "mappings = []\n")
+        transitive = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, transitive.returncode, transitive.stderr)
+        self.assertIn("## contract.run (target maps)\n  src/generated/target-map.quoll.toml: mapping generated: demo.generated@body\n", transitive.stdout)
+        self.assertIn("## generated body: run (target maps)\n  src/generated/target-map.quoll.toml: mapping generated: demo.generated@body\n", transitive.stdout)
+        erased = self.run_command("ref_sites.py", self.baseline, removed)
+        self.assertEqual(0, erased.returncode, erased.stderr)
+        self.assertIn("## generated body: run (target maps)\n  src/generated/target-map.quoll.toml: mapping generated: demo.generated@body [removed old mapping]\n", erased.stdout)
+
+    def test_r2_f1_implements_closure_reaches_target_map(self) -> None:
+        self.closure_fixture(self.baseline, "old contract", "same implementation", relation=True)
+        self.closure_fixture(self.current, "new contract", "same implementation", relation=True)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## contract.run (target maps)\n  src/generated/target-map.quoll.toml: mapping generated: demo.generated@body\n", result.stdout)
+
+    def test_structural_designation_adds_no_target_map_reference_closure(self) -> None:
+        self.closure_fixture(self.baseline, "old contract", "same implementation")
+        self.closure_fixture(self.current, "new contract", "same implementation")
+        for root in (self.baseline, self.current):
+            path = root / "src/generated/generated.body.md"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "[contract.run]", "[demo.contract@interface.run]"
+                ),
+                encoding="utf-8",
+            )
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("demo.contract@interface.run", result.stdout)
+        self.assertNotIn("## contract.run (target maps)", result.stdout)
+
+    def test_r2_f1_unavailable_reference_closure_is_explicit(self) -> None:
+        self.closure_fixture(self.baseline, "old contract", "same implementation", external=True)
+        self.closure_fixture(self.current, "new contract", "same implementation", external=True)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("## Target-map closure limits\n", result.stdout)
+        self.assertIn("unavailable dependency surface omits body site src/generated/generated.body.md:dep.api.run", result.stdout)
+        self.assertIn("## contract.run (target maps)\n  src/generated/target-map.quoll.toml: mapping generated: demo.generated@body\n", result.stdout)
+
+
+    def cross_package_closure_workspace(
+        self,
+        root: Path,
+        intermediate: str,
+        terminal: str,
+        *,
+        unresolved: bool = False,
+        unrelated: bool = False,
+    ) -> None:
+        members = '"demo", "dep", "base"' + (', "other"' if unrelated else "")
+        self.write(root, "workspace.quoll.toml", f'packages = [{members}]\nedition = "0.8.0"\ndescription = "Workspace."\n')
+        demo = self.make_current(
+            root / "demo",
+            {
+                "generated/generated.h.md": '+++\nkind = "consumer"\n+++\nGenerated.\n',
+                "generated/generated.body.md": "Body [dep.api.run].\n",
+            },
+            modules=("generated",),
+            dependencies=("pkg:quoll/example.com/dep@v1.0.0", "pkg:quoll/example.com/base@v1.0.0"),
+            name="demo",
+        )
+        manifest = (demo / "package.quoll.toml").read_text(encoding="utf-8")
+        self.write(demo, "package.quoll.toml", manifest + '[realizations]\nrust = { root = "pkg:cargo/demo", members = [{ native = "pkg:cargo/demo", profile = "rust", path = "." }] }\n')
+        self.write(demo, "generated/target-map.quoll.toml", '[[mappings]]\nid = "generated"\nsources = ["demo.generated@body"]\ntargets = ["generated::run@body"]\n')
+        self.make_current(
+            root / "dep",
+            {
+                "dep.h.md": '+++\nkind = "consumer"\n[exposes]\napi = "api"\n+++\nDep.\n',
+                "api.h.md": f'+++\nkind = "provider"\n+++\n## Structure\n```\n  run    {intermediate} [base.api.deep]{" [base.api.absent]" if unresolved else ""}\n```\n',
+            },
+            modules=(),
+            dependencies=("pkg:quoll/example.com/base@v1.0.0",),
+            name="dep",
+        )
+        self.make_current(
+            root / "base",
+            {
+                "base.h.md": '+++\nkind = "consumer"\n[exposes]\napi = "api"\n+++\nBase.\n',
+                "api.h.md": f'+++\nkind = "provider"\n+++\n## Structure\n```\n  deep    {terminal}\n```\n',
+            },
+            modules=(),
+            name="base",
+        )
+        if unrelated:
+            self.make_current(
+                root / "other",
+                {"other.h.md": '+++\nkind = "consumer"\n+++\nUnvisited [base.api.absent].\n'},
+                modules=(),
+                dependencies=("pkg:quoll/example.com/base@v1.0.0",),
+                name="other",
+            )
+
+    def test_r3_f1_multihop_cross_package_target_map_closure(self) -> None:
+        self.cross_package_closure_workspace(self.baseline, "old intermediate", "old terminal")
+        self.cross_package_closure_workspace(self.current, "new intermediate", "new terminal")
+        result = self.run_command("ref_sites.py", "--workspace", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        expected_line = "demo/generated/target-map.quoll.toml: mapping generated: demo.generated@body"
+        self.assertIn(f"## dep.dep.api.run (target maps)\n  {expected_line}\n", result.stdout)
+        self.assertIn(f"## base.base.api.deep (target maps)\n  {expected_line}\n", result.stdout)
+        self.assertNotIn("Target-map closure limits", result.stdout)
+
+
+    def test_r4_f1_traversed_dependency_limits_are_exact_and_scoped(self) -> None:
+        self.cross_package_closure_workspace(
+            self.baseline,
+            "old intermediate",
+            "old terminal",
+            unresolved=True,
+            unrelated=True,
+        )
+        self.cross_package_closure_workspace(
+            self.current,
+            "new intermediate",
+            "new terminal",
+            unresolved=True,
+            unrelated=True,
+        )
+        result = self.run_command("ref_sites.py", "--workspace", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        expected_line = "demo/generated/target-map.quoll.toml: mapping generated: demo.generated@body"
+        self.assertIn(f"## dep.dep.api.run (target maps)\n  {expected_line}\n", result.stdout)
+        self.assertIn(f"## base.base.api.deep (target maps)\n  {expected_line}\n", result.stdout)
+        self.assertIn("## Target-map closure limits\n", result.stdout)
+        self.assertIn("current pkg:quoll/example.com/dep: sites with unresolved or invalid references are absent from mechanical evidence", result.stdout)
+        self.assertIn("old pkg:quoll/example.com/dep: sites with unresolved or invalid references are absent from mechanical evidence", result.stdout)
+        self.assertNotIn("current pkg:quoll/example.com/demo:", result.stdout)
+        self.assertNotIn("old pkg:quoll/example.com/demo:", result.stdout)
+        self.assertNotIn("current pkg:quoll/example.com/other:", result.stdout)
+        self.assertNotIn("old pkg:quoll/example.com/other:", result.stdout)
+
+
+    def same_leaf_limit_workspace(self, root: Path, one_text: str, two_text: str) -> None:
+        one_id = "pkg:quoll/one.example/dep"
+        two_id = "pkg:quoll/two.example/dep"
+        self.write(root, "workspace.quoll.toml", 'packages = ["demo", "one", "two", "other"]\nedition = "0.8.0"\ndescription = "Same-leaf workspace."\n')
+        demo = root / "demo"
+        self.write(demo, "package.quoll.toml", f'id = "pkg:quoll/example.com/demo"\nedition = "0.8.0"\ndescription = "Demo."\ndependencies = ["{one_id}@v1.0.0", "{two_id}@v1.0.0"]\n[realizations]\nrust = {{ root = "pkg:cargo/demo", members = [{{ native = "pkg:cargo/demo", profile = "rust", path = "." }}] }}\n')
+        self.write(demo, "modules.quoll.toml", '[modules]\ngenerated = "generated"\n')
+        self.write(demo, "package.lock.quoll.toml", "dependencies = []\n")
+        self.write(demo, "demo.h.md", '+++\nkind = "consumer"\n+++\nDemo.\n')
+        self.write(demo, "generated/generated.h.md", '+++\nkind = "consumer"\n+++\nGenerated.\n')
+        self.write(demo, "generated/generated.body.md", f'+++\n[aliases]\nleft = "{one_id}@v1.0.0"\nright = "{two_id}@v1.0.0"\n+++\nBody [left.api.run] and [right.api.run].\n')
+        self.write(demo, "generated/target-map.quoll.toml", '[[mappings]]\nid = "generated"\nsources = ["demo.generated@body"]\ntargets = ["generated::run@body"]\n')
+        for directory, identity, text in (("one", one_id, one_text), ("two", two_id, two_text)):
+            package = root / directory
+            self.write(package, "package.quoll.toml", f'id = "{identity}"\nedition = "0.8.0"\ndescription = "Dependency."\ndependencies = []\n')
+            self.write(package, "package.lock.quoll.toml", "dependencies = []\n")
+            self.write(package, "dep.h.md", '+++\nkind = "consumer"\n[exposes]\napi = "api"\n+++\nDep.\n')
+            self.write(package, "api.h.md", f'+++\nkind = "provider"\n+++\n## Structure\n```\n  run    {text} [missing]\n```\n')
+        other = root / "other"
+        self.write(other, "package.quoll.toml", 'id = "pkg:quoll/example.com/other"\nedition = "0.8.0"\ndescription = "Other."\ndependencies = []\n')
+        self.write(other, "package.lock.quoll.toml", "dependencies = []\n")
+        self.write(other, "other.h.md", '+++\nkind = "consumer"\n+++\nUnvisited [missing].\n')
+
+    def test_r5_f1_same_leaf_limits_retain_four_full_owner_records(self) -> None:
+        self.same_leaf_limit_workspace(self.baseline, "old one", "old two")
+        self.same_leaf_limit_workspace(self.current, "new one", "new two")
+        result = self.run_command("ref_sites.py", "--workspace", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stderr)
+        limit = "sites with unresolved or invalid references are absent from mechanical evidence"
+        expected = [
+            f"{role} {identity}: {limit}"
+            for role in ("current", "old")
+            for identity in ("pkg:quoll/one.example/dep", "pkg:quoll/two.example/dep")
+        ]
+        for record in expected:
+            self.assertIn(record, result.stdout)
+        self.assertNotIn("current dep:", result.stdout)
+        self.assertNotIn("old dep:", result.stdout)
+        self.assertNotIn("pkg:quoll/example.com/other:", result.stdout)
+        self.assertIn("demo/generated/target-map.quoll.toml: mapping generated: demo.generated@body", result.stdout)
+
+
 class WorkspaceDuplicateIdentityCase(CommandFixtures):
     LANGUAGE = "pkg:quoll/example.com/language"
 
     def duplicate_workspace(self, root: Path, order: tuple[str, str]) -> None:
-        self.write(root, "workspace.quoll.toml", 'packages = ["' + order[0] + '", "' + order[1] + '", "consumer"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.quoll.toml", 'packages = ["' + order[0] + '", "' + order[1] + '", "consumer"]\nedition = "0.8.0"\ndescription = "Workspace."\n')
         self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
         for name, item in (("one", "other"), ("two", "thing")):
             self.make_current(root / name, {
@@ -1058,7 +1665,7 @@ class WorkspaceDuplicateIdentityCase(CommandFixtures):
         }, dependencies=(self.LANGUAGE + "@v1.0.0",), name="consumer")
 
     def clean_workspace(self, root: Path) -> None:
-        self.write(root, "workspace.quoll.toml", 'packages = ["language", "consumer"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(root, "workspace.quoll.toml", 'packages = ["language", "consumer"]\nedition = "0.8.0"\ndescription = "Workspace."\n')
         self.write(root, "workspace.decisions.md", "**WS-1. Shared version**\n*Because* Coordinated.\n")
         self.make_current(root / "language", {
             "language.h.md": '+++\n[exposes]\ndefault = "default"\n+++\n## Structure\n```\n  thing    public\n```\n',
@@ -1123,7 +1730,7 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         new = case / "current"
         dependency = "pkg:quoll/example.com/language@v1.0.0"
         for root, alias, target in ((old, "public", "api"), (new, new_alias, new_target)):
-            self.write(root, "workspace.quoll.toml", 'packages = ["language", "canonical", "std"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+            self.write(root, "workspace.quoll.toml", 'packages = ["language", "canonical", "std"]\nedition = "0.8.0"\ndescription = "Workspace."\n')
             self.write(root, "workspace.decisions.md", "**WS-1. Public dependent**\n*Because* [language.public.thing] is public.\n")
             exposures = "" if alias is None else f'[exposes]\n{alias} = "{target}"\n'
             self.make_current(root / "language", {
@@ -1135,13 +1742,12 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
                 "canonical.h.md": '''\
                     +++
                     kind = "consumer"
-                    implementation = "self"
-                    implements = ["language.public"]
+                                        implements = ["language.public"]
                     +++
                     A [language.public.thing].
                     ## Structure
                     ```
-                      impl [language.public]:
+                      implements [language.public]:
                         thing    [language.public.thing]
                     ```
                     ''',
@@ -1153,24 +1759,23 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         old, new = self.exposure_fixture(name)
         for root in (old, new):
             includes = 'includes = ["base", "branch"]' if extended else 'includes = ["base"]'
-            self.write(root / "language", "api.h.md", f'+++\nkind = "provider"\n{includes}\n+++\n## Structure\n```\n  thing    direct\n```\n')
-            self.write(root / "language", "base.h.md", '+++\nkind = "provider"\nincludes = ["deep"]\n+++\n## Structure\n```\n  inherited    base\n```\n' if extended else '+++\nkind = "provider"\n+++\n## Structure\n```\n  inherited    base\n```\n')
+            self.write(root / "language", "api.h.md", f'+++\nkind = "provider"\n{includes}\n+++\n## Structure\n```\n  defines:\n    thing    direct\n```\n')
+            self.write(root / "language", "base.h.md", '+++\nkind = "provider"\nincludes = ["deep"]\n+++\n## Structure\n```\n  defines:\n    inherited    base\n```\n' if extended else '+++\nkind = "provider"\n+++\n## Structure\n```\n  defines:\n    inherited    base\n```\n')
             self.retarget_exposure_dependents(root, "public", "inherited")
             if extended:
-                self.write(root / "language", "branch.h.md", '+++\nkind = "provider"\nincludes = ["deep"]\n+++\n## Structure\n```\n  branched    branch\n```\n')
-                self.write(root / "language", "deep.h.md", '+++\nkind = "provider"\nincludes = ["api"]\n+++\n## Structure\n```\n  deep    transitive\n```\n')
+                self.write(root / "language", "branch.h.md", '+++\nkind = "provider"\nincludes = ["deep"]\n+++\n## Structure\n```\n  defines:\n    branched    branch\n```\n')
+                self.write(root / "language", "deep.h.md", '+++\nkind = "provider"\nincludes = ["api"]\n+++\n## Structure\n```\n  defines:\n    deep    transitive\n```\n')
                 self.write(root / "canonical", "canonical.h.md", '''\
                     +++
                     kind = "consumer"
-                    implementation = "self"
-                    implements = ["language.public"]
+                                        implements = ["language.public"]
                     +++
                     Direct [language.public.thing].
                     Inherited [language.public.inherited].
                     Transitive [language.public.deep].
                     ## Structure
                     ```
-                      impl [language.public]:
+                      implements [language.public]:
                         thing    [language.public.thing]
                     ```
                     ''')
@@ -1186,13 +1791,12 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         self.write(root / "canonical", "canonical.h.md", f'''\
             +++
             kind = "consumer"
-            implementation = "self"
-            implements = ["language.{alias}"]
+                        implements = ["language.{alias}"]
             +++
             A [language.{alias}.{item}].
             ## Structure
             ```
-              impl [language.{alias}]:
+              implements [language.{alias}]:
                 {item}    [language.{alias}.{item}]
             ```
         ''')
@@ -1204,7 +1808,7 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         new = case / "current"
         dependency = "pkg:quoll/example.com/language@v1.0.0"
         for root, item in ((old, "old"), (new, "new")):
-            self.write(root, "workspace.quoll.toml", 'packages = ["language", "canonical", "std"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+            self.write(root, "workspace.quoll.toml", 'packages = ["language", "canonical", "std"]\nedition = "0.8.0"\ndescription = "Workspace."\n')
             self.write(root, "workspace.decisions.md", f"**WS-1. Public dependent**\n*Because* [language.public.{item}] is public.\n")
             self.make_current(root / "language", {
                 "language.h.md": '+++\n[exposes]\npublic = "api"\n+++\nLanguage.\n',
@@ -1214,13 +1818,12 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
                 "canonical.h.md": f'''\
                     +++
                     kind = "consumer"
-                    implementation = "self"
-                    implements = ["language.public"]
+                                        implements = ["language.public"]
                     +++
                     A [language.public.{item}].
                     ## Structure
                     ```
-                      impl [language.public]:
+                      implements [language.public]:
                         {item}    [language.public.{item}]
                     ```
                     ''',
@@ -1233,13 +1836,12 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         self.write(new / "canonical", "canonical.h.md", '''\
             +++
             kind = "consumer"
-            implementation = "self"
-            implements = ["language.public"]
+                        implements = ["language.public"]
             +++
             A [language.public.old].
             ## Structure
             ```
-              impl [language.public]:
+              implements [language.public]:
                 old    [language.public.old]
             ```
         ''')
@@ -1252,18 +1854,17 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         self.assertIn("canonical/canonical.h.md", sites.stdout)
         self.assertIn("workspace.decisions.md", sites.stdout)
         self.assertIn('implements = ["language.public"]', sites.stdout)
-        self.assertIn("impl [language.public]:", sites.stdout)
+        self.assertIn("implements [language.public]:", sites.stdout)
 
         self.write(new / "canonical", "canonical.h.md", '''\
             +++
             kind = "consumer"
-            implementation = "self"
-            implements = ["language.public"]
+                        implements = ["language.public"]
             +++
             A [language.public.new].
             ## Structure
             ```
-              impl [language.public]:
+              implements [language.public]:
                 new    [language.public.new]
             ```
         ''')
@@ -1286,7 +1887,7 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
         self.assertIn("workspace.decisions.md", sites.stdout)
         self.assertIn("language.public.thing", sites.stdout)
         self.assertIn('implements = ["language.public"]', sites.stdout)
-        self.assertIn("impl [language.public]:", sites.stdout)
+        self.assertIn("implements [language.public]:", sites.stdout)
 
         self.retarget_exposure_dependents(new, "renamed")
         clean = self.run_command("check_package.py", "--workspace", new, "--base", old)
@@ -1362,11 +1963,41 @@ class WorkspaceReferenceSitesCase(CommandFixtures):
 
     def test_workspace_ref_sites_fails_closed_on_missing_dependency_surface(self) -> None:
         old, new = self.fixture("workspace-refs-missing")
-        self.write(new, "workspace.quoll.toml", 'packages = ["canonical", "std"]\nedition = "0.7.0"\ndescription = "Workspace."\n')
+        self.write(new, "workspace.quoll.toml", 'packages = ["canonical", "std"]\nedition = "0.8.0"\ndescription = "Workspace."\n')
         (new / "language").rename(new.parent / "hidden-language")
         result = self.run_command("ref_sites.py", "--workspace", old, new)
         self.assertEqual(2, result.returncode)
         self.assertIn("missing declared dependency surface", result.stderr)
+
+
+class ResponsibilitySitesCase(CommandFixtures):
+    def test_direction_only_change_reports_item_and_dependent_reference(self) -> None:
+        for root, block in (
+            (self.baseline, "  defines:\n    thing    unchanged statement\n"),
+            (self.current, "  thing    unchanged statement\n"),
+        ):
+            self.make_current(
+                root,
+                {
+                    "demo.h.md": '+++\nkind = "consumer"\n+++\nUse [mod.api.thing].\n',
+                    "mod/api.h.md": (
+                        '+++\nkind = "provider"\n+++\nProvider.\n## Structure\n```\n'
+                        f'{block}```\n'
+                    ),
+                },
+            )
+            checked = self.run_command("check_package.py", root)
+            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        old = load_package(self.baseline)
+        new = load_package(self.current)
+        changes = item_changes(old, new)
+        self.assertEqual(1, len(changes))
+        self.assertEqual(("api", "thing", "changed"), (changes[0].stem, changes[0].item, changes[0].how))
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("## mod.api.thing (changed)", result.stdout)
+        self.assertIn("demo.h.md:", result.stdout)
+        self.assertIn("Use [mod.api.thing].", result.stdout)
 
 
 class BodyPairChangesCase(CommandFixtures):
@@ -1380,9 +2011,9 @@ class BodyPairChangesCase(CommandFixtures):
                 +++
                 ## Rules
                 ```
-                  impl [default]:
+                  implements [default]:
                     run    {default}
-                  impl [api]:
+                  implements [api]:
                     run    {api}
                 ```
                 """,
@@ -1419,8 +2050,8 @@ class BodyPairChangesCase(CommandFixtures):
         current_files = self.pair_files("new default", "unchanged api")
         current_files["mod/mod.body.md"] = (
             current_files["mod/mod.body.md"]
-            .replace("impl [default]:", "impl [mod.default]:")
-            .replace("impl [api]:", "impl [mod.api]:")
+            .replace("implements [default]:", "implements [mod.default]:")
+            .replace("implements [api]:", "implements [mod.api]:")
         )
         self.make_current(self.current, current_files)
         for package in (self.baseline, self.current):
@@ -1441,10 +2072,15 @@ class BodyPairChangesCase(CommandFixtures):
                 +++
                 ## Rules
                 ```
-                  impl [{relation}]:
+                  implements [{relation}]:
                     run    same statements
                 ```
                 """
+            other_header = "mod/api.h.md" if relation == "default" else "mod/mod.h.md"
+            files[other_header] = files[other_header].replace(
+                "  run    requirement",
+                "  open:\n    run    requirement",
+            )
             self.make_current(root, files)
             checked = self.run_command("check_package.py", root)
             self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
@@ -1595,7 +2231,7 @@ class UnitChangeSitesCase(CommandFixtures):
         old_files = {
             "mod/api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n',
             "mod/other.h.md": '+++\nkind = "provider"\n+++\nOther.\n',
-            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n+++\n## Structure\n```\n  impl [mod.api]:\n    run    mapping\n```\n',
+            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n+++\n## Structure\n```\n  implements [mod.api]:\n    run    mapping\n```\n',
         }
         self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
         current_files = dict(old_files)
@@ -1675,7 +2311,7 @@ class PublicPairSitesCase(CommandFixtures):
     def test_public_header_implements_and_impl_sites_are_reported(self) -> None:
         old_files = {
             "mod/api.h.md": '+++\nkind = "provider"\n+++\n## Structure\n```\n  run    old contract\n```\n',
-            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n+++\n## Structure\n```\n  impl [mod.api]:\n    run    mapping\n```\n',
+            "consumer/consumer.h.md": '+++\nkind = "consumer"\nimplements = ["mod.api"]\n+++\n## Structure\n```\n  implements [mod.api]:\n    run    mapping\n```\n',
         }
         self.make_current(self.baseline, old_files, modules=("mod", "consumer"))
         new_files = dict(old_files)
@@ -1687,7 +2323,85 @@ class PublicPairSitesCase(CommandFixtures):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("## mod.api.run (relations)", result.stdout)
         self.assertIn('consumer/consumer.h.md:4: implements = ["mod.api"]', result.stdout)
-        self.assertIn("consumer/consumer.h.md:8: impl [mod.api]:", result.stdout)
+        self.assertIn("consumer/consumer.h.md:8: implements [mod.api]:", result.stdout)
+    def test_alias_qualified_public_pair_relation_is_reported(self) -> None:
+        old_files = {
+            "api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n## Structure\n```\n  run    old contract\n```\n',
+            "consumer.h.md": '+++\nkind = "consumer"\nimplements = ["me"]\n[aliases]\nme = "api"\n+++\nConsumer.\n## Structure\n```\n  implements [me]:\n    run    mapping\n```\n',
+        }
+        new_files = dict(old_files)
+        new_files["api.h.md"] = old_files["api.h.md"].replace("old contract", "new contract")
+        self.make_current(self.baseline, old_files, modules=())
+        self.make_current(self.current, new_files, modules=())
+        checked = self.run_command("check_package.py", self.current, "--review")
+        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(
+            "## demo.api.run (changed)\n"
+            "## demo.api.run (relations)\n"
+            "  consumer.h.md:4: implements = [\"me\"]\n"
+            "  consumer.h.md:11: implements [me]:\n",
+            result.stdout,
+        )
+    def test_distinct_provider_pair_openers_are_associated_by_opener_line(self) -> None:
+        old_files = {
+            "demo.h.md": '+++\nkind = "provider"\n+++\nRoot.\n',
+            "api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n## Structure\n```\n  run    old contract\n```\n',
+            "other.h.md": '+++\nkind = "provider"\n+++\nOther.\n## Structure\n```\n  run    unchanged\n```\n',
+        }
+        new_files = dict(old_files)
+        new_files["api.h.md"] = old_files["api.h.md"].replace("old contract", "new contract")
+        self.make_current(self.baseline, old_files, modules=())
+        self.make_current(self.current, new_files, modules=())
+        consumer = (
+            '+++\nkind = "consumer"\nimplements = ["api", "other"]\n+++\nConsumer.\n'
+            "## Structure\n```\n"
+            "  implements [api]:\n    run    api pair\n"
+            "  implements [other]:\n    run    other pair\n```\n"
+        )
+        for root in (self.baseline, self.current):
+            self.write(root, "consumer.h.md", consumer)
+        checked = self.run_command("check_package.py", self.current, "--review")
+        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(
+            "## demo.api.run (changed)\n"
+            "## demo.api.run (relations)\n"
+            "  consumer.h.md:3: implements = [\"api\", \"other\"]\n"
+            "  consumer.h.md:8: implements [api]:\n",
+            result.stdout,
+        )
+        self.assertNotIn("implements [other]:", result.stdout)
+    def test_unresolved_literal_pair_fallback_remains_opener_specific(self) -> None:
+        old_files = {
+            "demo.h.md": '+++\nkind = "provider"\n+++\nRoot.\n',
+            "api.h.md": '+++\nkind = "provider"\n+++\nAPI.\n## Structure\n```\n  run    old contract\n```\n',
+        }
+        new_files = dict(old_files)
+        new_files["api.h.md"] = old_files["api.h.md"].replace("old contract", "new contract")
+        self.make_current(self.baseline, old_files, modules=())
+        self.make_current(self.current, new_files, modules=())
+        consumer = (
+            '+++\nkind = "consumer"\nimplements = ["api"]\n[aliases]\napi = "missing"\n+++\nConsumer.\n'
+            "## Structure\n```\n  implements [api]:\n    run    unresolved semantic but literal fallback\n```\n"
+        )
+        for root in (self.baseline, self.current):
+            self.write(root, "consumer.h.md", consumer)
+        checked = self.run_command("check_package.py", self.current, "--review")
+        self.assertEqual(1, checked.returncode, checked.stdout + checked.stderr)
+        for rule in ("semantic.alias-target", "semantic.alias-unique", "semantic.implementable", "semantic.relations"):
+            self.assertIn(rule, checked.stdout)
+        result = self.run_command("ref_sites.py", self.baseline, self.current)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(
+            "## demo.api.run (changed)\n"
+            "## demo.api.run (relations)\n"
+            "  consumer.h.md:3: implements = [\"api\"]\n"
+            "  consumer.h.md:10: implements [api]:\n",
+            result.stdout,
+        )
 
 
 class OverlayDiffCase(CommandFixtures):
@@ -1985,7 +2699,7 @@ class FormatterCase(CommandFixtures):
         original = (
             "+++\r\nincludes = []\r\n+++\r\n"
             "Lead prose\r\n"
-            "## Notes\r\n```\r\n  literal    do not join\r\n               these lines\r\n```\r\n"
+            "# Notes\r\n```\r\n  literal    do not join\r\n               these lines\r\n```\r\n"
             "## Structure\r\n~~~quoll\r\n  item  keep this\r\n~~~\r\n"
             "## Structure\r\n```\r\n  duplicate    not a view\r\n```\r\n"
             "Trailing prose without a final newline"
@@ -2014,7 +2728,7 @@ class FormatterCase(CommandFixtures):
 
     def test_ignores_view_syntax_inside_an_outer_literal_fence(self) -> None:
         original = (
-            "## Notes\n"
+            "# Notes\n"
             "~~~\n"
             "## Structure\n"
             "```\n"
@@ -2105,9 +2819,10 @@ class FormatterCase(CommandFixtures):
                     + heading
                     + "\n```\n  alpha    one two\n           three\n```\n"
                 )
+                view_opens = heading in nonclosing or heading == "## Outside"
                 expected = (
                     original.replace("  alpha    one two\n           three", "  alpha  one two three")
-                    if heading in nonclosing
+                    if view_opens
                     else original
                 )
                 self.write(self.current, "mod.h.md", original)
@@ -2117,7 +2832,7 @@ class FormatterCase(CommandFixtures):
                     f"mod.h.md:{statement_line}: statement starts at column 11; expected 9\n"
                     f"mod.h.md:{statement_line + 1}: continuation starts at column 11; expected 9\n"
                     "problems: 2\n"
-                    if heading in nonclosing
+                    if view_opens
                     else "problems: 0\n"
                 )
                 self.assertEqual(expected_before, before.stdout)
@@ -2196,6 +2911,39 @@ class FormatterCase(CommandFixtures):
         self.assertIn("formatted: 0", second.stdout)
         self.assertEqual(formatted, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
+    def test_opaque_view_formats_first_block_only_and_is_idempotent(self) -> None:
+        long = "x" * 60 + " " + "y" * 60
+        original = (
+            '+++\nkind = "provider"\n+++\nProvider.\n'
+            "## Vendor View\n```\n  alpha    one two\n           three #focus\n"
+            + f"  beta  {long}\n```\n"
+            "```\n  repeated    left unchanged\n```\n"
+            "## Prose Only\n  prose    no fence and no view\n"
+        )
+        expected = original.replace(
+            "  alpha    one two\n           three #focus",
+            "  alpha  one two three #focus",
+        ).replace(
+            f"  beta  {long}",
+            "  beta   " + "x" * 60 + "\n" + " " * 9 + "y" * 60,
+        )
+        self.write(self.current, "custom.h.md", original)
+        first = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        self.assertEqual("custom.h.md\nformatted: 1\n", first.stdout)
+        self.assertEqual(expected, (self.current / "custom.h.md").read_text(encoding="utf-8"))
+        self.assertTrue(all(len(line) <= 100 for line in expected.splitlines()))
+        checked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", checked.stdout)
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(expected, (self.current / "custom.h.md").read_text(encoding="utf-8"))
+        source = next(source for source in load_package(self.current).files if source.path == "custom.h.md")
+        self.assertEqual(
+            [("alpha", "one two three #focus", None), ("beta", long, None)],
+            [(item.name, item.statements, item.direction) for item in source.items],
+        )
+
     def test_usage_errors_use_stderr_and_exit_two(self) -> None:
         for arguments in ((), (self.current / "missing",)):
             with self.subTest(arguments=arguments):
@@ -2212,7 +2960,7 @@ class FormatterCase(CommandFixtures):
                 self.write(self.current, "mod.h.md", original)
                 result = self.run_command(script, self.current)
                 self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-                self.assertIn("only 0.7.0 is supported", result.stderr)
+                self.assertIn("only 0.8.0 is supported", result.stderr)
                 self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
             with self.subTest(script=script, edition="missing"):
                 (self.current / "package.quoll.toml").unlink()
@@ -2221,30 +2969,136 @@ class FormatterCase(CommandFixtures):
                 self.assertIn("readable package manifest", result.stderr)
                 self.assertEqual(original, (self.current / "mod.h.md").read_text(encoding="utf-8"))
 
+    def test_080_native_forms_format_idempotently_and_pass_blocks(self) -> None:
+        self.make_current(
+            self.current,
+            {
+                "mod/mod.h.md": """\
++++
+kind = "consumer"
++++
+## Structure
+```
+  local       ordinary target
+  envelope    [local] with [n:artifact::Envelope] and [n(rust):artifact::Envelope@interface] plus enough ordinary words to exercise wrapping without changing either native occurrence #n=artifact::Envelope #n(rust)=artifact::Envelope@interface
+```
+""",
+            },
+        )
+        manifest = (self.current / "package.quoll.toml").read_text(encoding="utf-8")
+        self.write(
+            self.current,
+            "package.quoll.toml",
+            manifest + '[realizations]\nrust = { root = "pkg:cargo/demo", members = [{ native = "pkg:cargo/demo", profile = "rust", path = "." }] }\n',
+        )
+        first = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, first.returncode, first.stderr)
+        formatted = (self.current / "mod/mod.h.md").read_bytes()
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, second.returncode, second.stderr)
+        self.assertEqual(formatted, (self.current / "mod/mod.h.md").read_bytes())
+        text = formatted.decode("utf-8")
+        self.assertIn("[local]", text)
+        self.assertIn("[n:artifact::Envelope]", text)
+        self.assertIn("[n(rust):artifact::Envelope@interface]", text)
+        self.assertIn("#n=artifact::Envelope", text)
+        self.assertIn("#n(rust)=artifact::Envelope@interface", text)
+        self.assertTrue(all(len(line) <= 100 for line in text.splitlines()))
+        blocks = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(0, blocks.returncode, blocks.stderr)
+        self.assertIn("problems: 0", blocks.stdout)
+        semantic = self.run_command("check_package.py", self.current)
+        self.assertEqual(0, semantic.returncode, semantic.stdout + semantic.stderr)
+        self.assertIn("errors: 0; reviews: 0", semantic.stdout)
+
+    def test_responsibility_openers_format_idempotently_and_pass_blocks(self) -> None:
+        original = textwrap.dedent("""\
+            +++
+            kind = "provider"
+            +++
+            Provider.
+            ## Structure
+            ```
+              defines:
+                alpha    self-contained declaration
+              beta      realization-required declaration
+              open:
+                pending    unresolved declaration
+            ```
+            ## Flow
+            ```
+              gamma    implementation-guaranteed action
+              open:
+                epsilon    unsettled action
+            ```
+            ## Rules
+            ```
+              requires:
+                caller    consumer obligation
+              guarantee    implementation guarantee
+              open:
+                question    unsettled rule
+            ```
+            """
+        )
+        self.write(self.current, "mod.h.md", original)
+        first = self.run_command("fmt.py", self.current)
+        self.assertEqual("mod.h.md\nformatted: 1\n", first.stdout)
+        formatted = (self.current / "mod.h.md").read_text(encoding="utf-8")
+        self.assertIn("  beta  realization-required declaration\n", formatted)
+        self.assertNotIn("  beta      ", formatted)
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual("formatted: 0\n", second.stdout)
+        self.assertEqual(formatted, (self.current / "mod.h.md").read_text(encoding="utf-8"))
+        blocks = self.run_command("check_blocks.py", self.current)
+        self.assertEqual("problems: 0\n", blocks.stdout)
+        semantic = self.run_command("check_package.py", self.current)
+        self.assertEqual(0, semantic.returncode, semantic.stdout + semantic.stderr)
+        header = next(source for source in load_package(self.current).files if source.path == "mod.h.md")
+        self.assertEqual(
+            ["defines", None, "open", None, "open", "requires", None, "open"],
+            [item.direction for item in header.items],
+        )
+
     def test_public_header_malformed_impl_groups_are_diagnosed(self) -> None:
         cases = (
-            ("## Structure\n```\n  impl [one]:\n  impl [two]:\n    run  mapping\n```\n", "two openers of one kind"),
-            ("## Structure\n```\n  ensures:\n  impl [one]:\n    run  mapping\n```\n", "an impl line under another opener"),
-            ("## Rules\n```\n  impl [one]:\n    run  mapping\n```\n", "a rule whose group has no direction"),
-            ("## Structure\n```\n  impl [one]:\n    broken statement\n```\n", "no two spaces after the name"),
+            ("## Structure\n```\n  defines:\n  open:\n    run  conflicting accounts\n```\n", "two openers over a group", 1),
+            ("## Structure\n```\n  implements [one]:\n  implements [two]:\n    run  mapping\n```\n", "two openers over a group", 1),
+            ("## Structure\n```\n  open:\n  implements [one]:\n    run  mapping\n```\n", "two openers over a group", 1),
+            ("## Rules\n```\n  implements [one]:\n  requires:\n    run  mapping\n```\n", "two openers over a group", 1),
+            ("## Structure\n```\n  implements [one]:\n    broken statement\n```\n", "no two spaces after the name", 1),
+            ("## Rules\n```\n  plain  an unmarked rule is the default\n```\n", "", 0),
+            ("## Rules\n```\n  ensures:\n    run  retired marker\n```\n", "a retired opener: ensures:", 1),
+            ("## Structure\n```\n  impl [one]:\n    run  retired pair\n```\n", "a retired opener: impl [one]:", 1),
+            ("## Rules\n```\n  impl [one]:\n  ensures:\n    run  retired stack\n```\n", "a retired opener: ensures:", 2),
         )
-        for text, diagnostic in cases:
-            with self.subTest(diagnostic=diagnostic):
+        for text, diagnostic, problems in cases:
+            with self.subTest(diagnostic=diagnostic, text=text):
                 self.write(self.current, "mod.h.md", text)
                 result = self.run_command("check_blocks.py", self.current)
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertIn(diagnostic, result.stdout)
-                self.assertIn("problems: 1", result.stdout)
+                self.assertIn(f"problems: {problems}", result.stdout)
+                if diagnostic != "two openers over a group":
+                    self.assertNotIn("two openers over a group", result.stdout)
+        self.write(self.current, "mod.h.md", "## Rules\n```\n  impl [one]:\n  ensures:\n    run  retired stack\n```\n")
+        stacked = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(
+            "mod.h.md:3: a retired opener: impl [one]:\n"
+            "mod.h.md:4: a retired opener: ensures:\n"
+            "problems: 2\n",
+            stacked.stdout,
+        )
 
     def test_public_header_impl_groups_format_independently_and_pass_blocks(self) -> None:
         original = (
             "+++\nkind = \"consumer\"\nimplements = [\"one\", \"two\"]\n+++\n"
             "## Structure\n```\n"
             "  local    meaning\n"
-            "  impl [one]:\n"
+            "  implements [one]:\n"
             "    run    first mapping\n"
             "             continued\n"
-            "  impl [two]:\n"
+            "  implements [two]:\n"
             "    run    second mapping\n"
             "             continued\n"
             "```\n"
@@ -2273,9 +3127,9 @@ class FormatterCase(CommandFixtures):
         blocks = self.run_command("check_blocks.py", self.current)
         self.assertEqual("problems: 0\n", blocks.stdout)
 
-        self.write(self.current, "mod.private.h.md", "## Structure\n```\n  impl [one]:\n    run  invalid\n```\n")
+        self.write(self.current, "mod.private.h.md", "## Structure\n```\n  implements [one]:\n    run  invalid\n```\n")
         private = self.run_command("check_blocks.py", self.current)
-        self.assertIn("an impl line outside a body or public header", private.stdout)
+        self.assertIn("a pair opener outside a body or public header", private.stdout)
         self.assertIn("problems: 1", private.stdout)
 
 
@@ -2356,7 +3210,7 @@ class AlignmentFormatterCase(CommandFixtures):
             "  open:\n"
             "    foo  one\n"
             "    ninechars  two\n"
-            "  ensures:\n"
+            "  requires:\n"
             "    foo  independent\n"
             "```\n"
         )
@@ -2367,14 +3221,13 @@ class AlignmentFormatterCase(CommandFixtures):
         )
         self.assert_layout(original, expected, before)
 
-    def test_sequential_impl_stacks_select_independently(self) -> None:
+    def test_sequential_pair_groups_select_independently(self) -> None:
         original = (
             "## Structure\n```\n"
-            "  impl [one]:\n"
+            "  implements [one]:\n"
             "    foo  one\n"
             "    ninechars  two\n"
-            "  impl [two]:\n"
-            "  ensures:\n"
+            "  implements [two]:\n"
             "    foo  independent\n"
             "```\n"
         )
@@ -2549,7 +3402,7 @@ class AlignmentFormatterCase(CommandFixtures):
     def test_crlf_and_non_view_text_survive_required_rewrapping(self) -> None:
         original = (
             "Lead and [outside.reference].\r\n"
-            "## Notes\r\n```\r\n  literal    untouched\r\n```\r\n"
+            "# Notes\r\n```\r\n  literal    untouched\r\n```\r\n"
             "## Structure\r\n```\r\n"
             "  alpha    one two\r\n"
             "           three\r\n"
@@ -2558,7 +3411,7 @@ class AlignmentFormatterCase(CommandFixtures):
         )
         expected = (
             "Lead and [outside.reference].\r\n"
-            "## Notes\r\n```\r\n  literal    untouched\r\n```\r\n"
+            "# Notes\r\n```\r\n  literal    untouched\r\n```\r\n"
             "## Structure\r\n```\r\n"
             "  alpha  one two three\r\n"
             "```\r\n"
@@ -2581,6 +3434,242 @@ class AlignmentFormatterCase(CommandFixtures):
             "```\n"
         )
         self.assert_layout(original, original, "problems: 0\n")
+
+
+class NotationCommandCase(CommandFixtures):
+    def test_a_self_interface_declared_by_implements_makes_its_defines_a_retired_opener(self) -> None:
+        self.make_current(self.current, modules=("mod",))
+        header = (
+            "+++\nkind = \"consumer\"\nimplements = [\"default\"]\n+++\nSelf.\n"
+            "## Structure\n```\n  defines:\n"
+            "    alpha  first declaration\n    beta   second declaration\n    gamma  third declaration\n```\n"
+        )
+        long_statement = "a statement long enough that the formatter would wrap it onto a second line, " * 2
+        private = (
+            "+++\nkind = \"consumer\"\nimplements = [\"secret\"]\n+++\nPrivate.\n"
+            "## Structure\n```\n  defines:\n    hidden  " + long_statement + "\n```\n"
+        )
+        self.write(self.current, "mod/mod.h.md", header)
+        self.write(self.current, "mod/secret.private.h.md", private)
+
+        blocks = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(0, blocks.returncode, blocks.stdout + blocks.stderr)
+        self.assertEqual(
+            "mod/mod.h.md:8: a retired opener: defines:\n"
+            "mod/secret.private.h.md:8: a retired opener: defines:\n"
+            "problems: 2\n",
+            blocks.stdout,
+        )
+        formatted = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, formatted.returncode, formatted.stdout + formatted.stderr)
+        self.assertEqual(
+            "mod/mod.h.md: retired notation; left unchanged (1 retired opener line)\n"
+            "mod/secret.private.h.md: retired notation; left unchanged (1 retired opener line)\n"
+            "formatted: 0\n"
+            "retired notation left unchanged: 2\n",
+            formatted.stdout,
+        )
+        self.assertEqual(header, (self.current / "mod/mod.h.md").read_text(encoding="utf-8"))
+        self.assertEqual(private, (self.current / "mod/secret.private.h.md").read_text(encoding="utf-8"))
+
+        checked = self.run_command("check_package.py", self.current)
+        self.assertEqual(1, checked.returncode, checked.stdout + checked.stderr)
+        detail = (
+            "error notation.retired-opener defines: line 8: retired opener in a self interface "
+            "or a body; remove the line and leave its items unmarked"
+        )
+        self.assertEqual(
+            f"mod/mod.h.md:8: {detail}\n"
+            f"mod/secret.private.h.md:8: {detail}\n"
+            "errors: 2; reviews: 0\n",
+            checked.stdout,
+        )
+
+    def test_defines_outside_structure_in_a_self_interface_is_one_retired_opener(self) -> None:
+        self.make_current(self.current, modules=("mod",))
+        block = "## Flow\n```\n  defines:\n    alpha  first action\n    beta   second action\n    gamma  third action\n```\n"
+        opener = (
+            "mod/mod.h.md:8: error notation.retired-opener defines: line 8: retired opener in a self "
+            "interface or a body; remove the line and leave its items unmarked\n"
+        )
+        spellings = {
+            "implements": (
+                "+++\nkind = \"consumer\"\nimplements = [\"default\"]\n+++\nSelf.\n",
+                opener + "errors: 1; reviews: 0\n",
+                "mod/mod.h.md: retired notation; left unchanged (1 retired opener line)\n",
+            ),
+            "retired key": (
+                "+++\nkind = \"consumer\"\nimplementation = \"self\"\n+++\nSelf.\n",
+                "mod/mod.h.md:3: error notation.retired-key implementation: retired front-matter key; "
+                "a header or private header declares self implementation by naming its own interface "
+                "in implements\n" + opener + "errors: 2; reviews: 0\n",
+                "mod/mod.h.md: retired notation; left unchanged (1 retired opener line; retired key implementation)\n",
+            ),
+        }
+        for spelling, (front, checked, formatted_line) in spellings.items():
+            with self.subTest(self_implementation=spelling):
+                header = front + block
+                self.write(self.current, "mod/mod.h.md", header)
+
+                checked_run = self.run_command("check_package.py", self.current)
+                self.assertEqual(1, checked_run.returncode, checked_run.stdout + checked_run.stderr)
+                self.assertEqual(checked, checked_run.stdout)
+
+                blocks = self.run_command("check_blocks.py", self.current)
+                self.assertEqual(0, blocks.returncode, blocks.stdout + blocks.stderr)
+                self.assertEqual("mod/mod.h.md:8: a retired opener: defines:\nproblems: 1\n", blocks.stdout)
+
+                formatted = self.run_command("fmt.py", self.current)
+                self.assertEqual(0, formatted.returncode, formatted.stdout + formatted.stderr)
+                self.assertEqual(
+                    formatted_line + "formatted: 0\nretired notation left unchanged: 1\n",
+                    formatted.stdout,
+                )
+                self.assertEqual(header, (self.current / "mod/mod.h.md").read_text(encoding="utf-8"))
+
+    def test_a_retired_pair_opener_stacked_with_a_marker_is_only_a_retired_opener(self) -> None:
+        self.make_current(self.current, modules=("mod",))
+        self.write(
+            self.current,
+            "mod/mod.h.md",
+            '+++\nkind = "consumer"\n+++\nConsumer.\n'
+            "## Structure\n```\n  open:\n    thing  contract\n```\n"
+            "## Flow\n```\n  open:\n    run  action\n```\n"
+            "## Rules\n```\n  open:\n    caller  consumer obligation\n```\n",
+        )
+        self.write(
+            self.current,
+            "mod/mod.body.md",
+            '+++\nimplements = ["default"]\n+++\nBody.\n'
+            "## Structure\n```\n  impl [default]:\n    thing  pair evidence\n```\n"
+            "## Rules\n```\n  impl [default]:\n  requires:\n    caller  pair evidence\n```\n"
+            "## Flow\n```\n  open:\n  impl [default]:\n    run  pair evidence\n```\n",
+        )
+        blocks = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(0, blocks.returncode, blocks.stdout + blocks.stderr)
+        self.assertEqual(
+            "mod/mod.body.md:7: a retired opener: impl [default]:\n"
+            "mod/mod.body.md:12: a retired opener: impl [default]:\n"
+            "mod/mod.body.md:19: a retired opener: impl [default]:\n"
+            "problems: 3\n",
+            blocks.stdout,
+        )
+        checked = self.run_command("check_package.py", self.current)
+        self.assertEqual(1, checked.returncode, checked.stdout + checked.stderr)
+        pair = "error notation.retired-opener impl [default]: line {line}: retired pair opener; a pair group opens with `implements [interface]:`"
+        # The checker prints its findings in its own sort order, by detail text.
+        self.assertEqual(
+            f"mod/mod.body.md:12: {pair.format(line=12)}\n"
+            f"mod/mod.body.md:19: {pair.format(line=19)}\n"
+            f"mod/mod.body.md:7: {pair.format(line=7)}\n"
+            "errors: 3; reviews: 0\n",
+            checked.stdout,
+        )
+
+    def test_each_retired_opener_line_is_one_block_problem(self) -> None:
+        self.make_current(self.current, modules=())
+        retired = (
+            "+++\nkind = \"consumer\"\nimplementation = \"self\"\nimplements = [\"one\"]\n+++\nRetired.\n"
+            "## Structure\n```\n  defines:\n    declared  self-contained declaration\n"
+            "  impl [one]:\n    run  pair evidence\n```\n"
+            "## Rules\n```\n  ensures:\n    first  implementation guarantee\n"
+            "  ensures:\n    second  implementation guarantee\n```\n"
+        )
+        self.write(self.current, "one.h.md", '+++\nkind = "provider"\n+++\nProvider.\n## Structure\n```\n  run  contract\n```\n')
+        self.write(self.current, "mod.h.md", retired)
+        blocks = self.run_command("check_blocks.py", self.current)
+        self.assertEqual(0, blocks.returncode, blocks.stdout + blocks.stderr)
+        self.assertEqual(
+            "mod.h.md:9: a retired opener: defines:\n"
+            "mod.h.md:11: a retired opener: impl [one]:\n"
+            "mod.h.md:16: a retired opener: ensures:\n"
+            "mod.h.md:18: a retired opener: ensures:\n"
+            "problems: 4\n",
+            blocks.stdout,
+        )
+        checked = self.run_command("check_package.py", self.current)
+        self.assertEqual(1, checked.returncode, checked.stdout + checked.stderr)
+        self.assertEqual(
+            "mod.h.md:3: error notation.retired-key implementation: retired front-matter key; "
+            "a header or private header declares self implementation by naming its own interface in implements\n"
+            "mod.h.md:9: error notation.retired-opener defines: line 9: retired opener in a self interface "
+            "or a body; remove the line and leave its items unmarked\n"
+            "mod.h.md:16: error notation.retired-opener ensures: line 16: retired opener; "
+            "remove the line and leave its items unmarked\n"
+            "mod.h.md:18: error notation.retired-opener ensures: line 18: retired opener; "
+            "remove the line and leave its items unmarked\n"
+            "mod.h.md:11: error notation.retired-opener impl [one]: line 11: retired pair opener; "
+            "a pair group opens with `implements [interface]:`\n"
+            "errors: 5; reviews: 0\n",
+            checked.stdout,
+        )
+
+    def test_formatter_leaves_a_retired_file_unchanged_and_reports_it(self) -> None:
+        self.make_current(self.current, modules=())
+        retired = (
+            "+++\nkind = \"consumer\"\nimplementation = \"self\"\n+++\nRetired.\n"
+            "## Structure\n```\n  defines:\n    declared    self-contained declaration\n"
+            "  required      realization-required declaration\n```\n"
+            "## Rules\n```\n  ensures:\n    guarantee    implementation guarantee\n```\n"
+        )
+        current = (
+            "+++\nkind = \"provider\"\n+++\nProvider.\n"
+            "## Structure\n```\n  required      realization-required declaration\n```\n"
+        )
+        self.write(self.current, "retired.h.md", retired)
+        self.write(self.current, "mod.h.md", current)
+        first = self.run_command("fmt.py", self.current)
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        self.assertEqual(
+            "mod.h.md\n"
+            "retired.h.md: retired notation; left unchanged (2 retired opener lines; retired key implementation)\n"
+            "formatted: 1\n"
+            "retired notation left unchanged: 1\n",
+            first.stdout,
+        )
+        self.assertEqual(retired, (self.current / "retired.h.md").read_text(encoding="utf-8"))
+        self.assertEqual(
+            current.replace("  required      ", "  required  "),
+            (self.current / "mod.h.md").read_text(encoding="utf-8"),
+        )
+        second = self.run_command("fmt.py", self.current)
+        self.assertEqual(
+            "retired.h.md: retired notation; left unchanged (2 retired opener lines; retired key implementation)\n"
+            "formatted: 0\n"
+            "retired notation left unchanged: 1\n",
+            second.stdout,
+        )
+
+    def test_check_package_accepts_a_retired_baseline_for_a_migrated_current(self) -> None:
+        for root, header, body in (
+            (
+                self.baseline,
+                '+++\nkind = "consumer"\nimplementation = "self"\n+++\nConsumer.\n## Structure\n```\n  defines:\n    declared    self-contained declaration\n```\n## Flow\n```\n  run    public algorithm\n```\n',
+                '+++\nimplements = ["api"]\n+++\nBody.\n## Structure\n```\n  impl [api]:\n    thing    pair evidence\n```\n',
+            ),
+            (
+                self.current,
+                '+++\nkind = "consumer"\nimplements = ["default"]\n+++\nConsumer.\n## Structure\n```\n  declared    self-contained declaration\n```\n## Flow\n```\n  run    public algorithm\n```\n',
+                '+++\nimplements = ["api"]\n+++\nBody.\n## Structure\n```\n  implements [api]:\n    thing    pair evidence\n```\n',
+            ),
+        ):
+            self.make_current(
+                root,
+                {
+                    "api.h.md": '+++\nkind = "consumer"\n+++\nAPI.\n## Structure\n```\n  thing    realization required\n```\n',
+                    "api.body.md": body,
+                },
+                modules=(),
+            )
+            self.write(root, "demo.h.md", header)
+        current = self.run_command("check_package.py", self.current, "--base", self.baseline)
+        self.assertEqual(0, current.returncode, current.stdout + current.stderr)
+        self.assertEqual("errors: 0; reviews: 0\n", current.stdout)
+
+        # The retired baseline alone is not a finding either.
+        baseline = self.run_command("check_package.py", self.baseline, "--base", self.baseline)
+        self.assertEqual(1, baseline.returncode, baseline.stdout + baseline.stderr)
+        self.assertEqual(3, baseline.stdout.count("error notation.retired-"))
 
 
 if __name__ == "__main__":

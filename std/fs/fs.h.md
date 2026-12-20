@@ -39,7 +39,6 @@ Native file-system places, whole files and directory trees, with explicit unsucc
 ## Rules
 
 ```
-  ensures:
-    completion  every action returns a [failure] when it cannot complete its stated conversion,
-                effect or result
+  completion  every action returns a [failure] when it cannot complete its stated conversion,
+              effect or result
 ```

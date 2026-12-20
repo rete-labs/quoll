@@ -1,8 +1,15 @@
 +++
 prelude = []
 +++
-**PUBLICATION-1. Supply grouped release, selector, source and [distribution evidence] together with optional workspace, membership, independent-edition, workspace-entry and [coordinated publication] evidence over base [profile_base.integration.packages.selected state] and full [intent.entry occurrence]s, leaving [noncanonical workspace form] open.**
+**PUBLICATION-1.** *Superseded by* PUBLICATION-2
+
+**PUBLICATION-2.** *Superseded by* PUBLICATION-3
+
+**PUBLICATION-3.** *Superseded by* PUBLICATION-4
+
+**PUBLICATION-4. Supply grouped [exposure] and crossing evidence together with completely discovered source, release, [distribution evidence], edition and optional [workspace evidence], leaving a package's identity, version, exact state and dependency evidence to [profile_base.integration.packages].**
 *Stated by* [publication.default].
-*Because* releases and workspaces share exact publication coordination, while native manifests, registries and resolvers retain authority and another profile may later realize the neutral workspace capability without canonical syntax.
-*Accepting* canonical realization of manifests, locks, workspace manifests and optional workspace decisions now, full [intent.entry occurrence] evidence attached to a workspace rather than a member module, independent member editions, and explicit uncertainty where a representation supplies no [workspace evidence].
-*Rejected* separate publication and workspace providers without an independent consumer boundary; mandatory workspace support from every native profile; a semantic restriction making workspaces canonical-only; selector-only exactness; mandatory locks or a duplicate resolver; workspace ownership by a member module; and concrete noncanonical workspace syntax or resolution designed here.
+*Because* publication declarations and public surfaces are one coherent canonical-reading capability, supplying complete evidence of what manifests, registries and resolvers own rather than authority over it, with the notions its items lean on stated here in base terms so the provider reads on its own.
+*Accepting* canonical implementation of manifests, [exposure]s, releases, editions and workspace manifests now; selection before mapping for selector-designated dependencies; and direct mapping for dependencies already designated exactly.
+*Rejected* the former incomplete source, release and distribution declaration coverage; routing an exact dependency designation through [profile_base.integration.packages.select package]; a package's identity, version, exact state or dependency evidence supplied here rather than through [profile_base.integration.packages]; a selector notion or selector evidence supplied here rather than through [profile_base.integration.packages]; [exposure] or authorization obligations in [profile_base.integration.packages]; separate publication and workspace providers without an independent consumer boundary; mandatory workspace support from every other profile; a semantic restriction making workspaces canonical-only; shared-version or publication-order evidence supplied here; a second [edition identity] for a workspace; a duplicate resolver; and concrete noncanonical workspace syntax or resolution designed here.
+*Formerly* INTEGRATION-6, in part
