@@ -11,7 +11,7 @@ Work arrives as GitHub issues on `rete-labs/quoll`. For any issue, and for any c
 An issue's label says what it ends with:
 
 - `write`: one package change, decided and written with a person, ending in its final source and component decisions committed together.
-- `generate`: targets, generated from a package's source, or straight from decisions where none exists yet.
+- `realize`: native targets, realized from a package's source, or straight from decisions where none exists yet.
 - `release`: a version tagged, and what it holds published.
 
 ## Conventions every change keeps
