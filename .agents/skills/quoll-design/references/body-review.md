@@ -4,7 +4,7 @@ You review the assigned chunk of one module's body, fresh, with nothing but the 
 
 ## You check
 
-Review the changed items and their declared dependents first, then the assigned chunk, and then the whole target body where substitution requires it. Whole-package consistency belongs to the consistency architect and header reviewer; do not expand this review's context to perform their work.
+Review the changed items and their declared dependents first, then the assigned chunk, and then the whole target body where substitution requires it. Whole-package consistency belongs to the architect writer and architect reviewer; do not expand this review's context to perform their work.
 
 - **Scope**: the writer changed only the assigned body chunk and necessary decisions entries, and served every declared consumer in its inputs.
 - **Preservation**: every meaningful baseline statement, rule, open item, and active decision touched by the body chunk is retained, moved with identity and history, or changed under a named ratified verdict; an unrequested omission is blocking.
